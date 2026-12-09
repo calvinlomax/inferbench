@@ -111,9 +111,28 @@ function renderWorkloadChart() {
     ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.stroke();
   };
   line('memory','#ffb45c',yMem);line('prompt','#ab91ff',yRate);line('decode','#37e0bd',yRate);
+  const live=simulationResult.timeline?.[simulationResult.liveIndex??0];
+  if(live){
+    const liveContext=nativeProfile().tokens;
+    const row=rows.reduce((best,candidate)=>Math.abs(candidate.context-liveContext)<Math.abs(best.context-liveContext)?candidate:best,
+      rows[0]);
+    const px=x(row.context);
+    ctx.strokeStyle='#f6f7f8';ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(px,top);ctx.lineTo(px,bottom);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle='#f6f7f8';ctx.textAlign='center';ctx.fillText('live draw',px,top-8);
+  }
   ctx.fillStyle='#c3dce0';ctx.textAlign='left';ctx.fillText('Median line · shaded 90% prediction interval',left,28);
   $('traceScale').textContent='Context length (tokens) · memory and headroom left · prompt and decode throughput right';
   canvas._workloadPlot={left,right,top,bottom,rows,x,yMem,yRate,maxMem,maxRate};
+}
+function applySimulatedSample(sample) {
+  if(!sample)return;
+  measured.gpu={
+    matmul:sample.matmul,attention:sample.attention,decode:sample.decode,copy:sample.copy
+  };
+  measured.cpu={matmul:null,attention:null,decode:null,copy:null};
+  setBytes(sample.memory*GiB);
+  updateMetrics();
+  $('alloc').textContent='Modeled inference memory · '+gib(sample.memory)+' · headroom '+gib(sample.headroom);
 }
 function drawTrace() {
   if(selectedHardware&&simulationResult?.contexts){renderWorkloadChart();return;}
@@ -184,6 +203,7 @@ $('trace').addEventListener('pointermove',event=>{
 });
 $('trace').addEventListener('pointerleave',()=>$('traceTooltip').hidden=true);
 for(const id of ['traceWindow','traceUnit','memoryUnit'])$(id).addEventListener('change',drawTrace);
+$('traceSettings').addEventListener('click',()=>$('traceSettingsDialog').showModal());
 $('traceLegend').addEventListener('click',event=>{const button=event.target.closest('[data-series]');if(!button)return;const key=button.dataset.series;visibleSeries[key]=!visibleSeries[key];button.setAttribute('aria-pressed',String(visibleSeries[key]));drawTrace();});
 $('pause').addEventListener('click',()=>{graphPaused=!graphPaused;$('pause').textContent=graphPaused?'Resume graph':'Pause graph';drawTrace();});
 $('resetGraph').addEventListener('click',()=>{tracking.points=[];tracking.peak=0;graphResetAt=performance.now();drawTrace();});
@@ -621,19 +641,28 @@ async function simulateBenchmark(run, hardware) {
     simulationResult=result;
     renderWorkloadChart();
     renderSimulationConditions(result);
-    $('progress').value=benchmarkDuration;
-    $('stage').textContent=result.samples+' stochastic draws · '+catalog[traceIndex][0]+' · '+result.contexts.at(-1).context.toLocaleString()+' token context';
-    $('alloc').textContent='Modeled inference memory · '+gib(result.contexts[0].memory[1])+' at '+result.contexts[0].context.toLocaleString()+' tokens';
-    updateMetrics();
-    $('state').textContent='Simulation complete';
-    const remaining=benchmarkDuration-(performance.now()-started);
-    if(remaining>0) await new Promise(resolve=>setTimeout(resolve,remaining));
+    $('progress').max=10000;
+    $('state').textContent='Running simulation';
+    const simulationStarted=performance.now();
+    while(performance.now()-simulationStarted<10000){
+      active(run);
+      simulationResult.liveIndex=Math.min(result.timeline.length-1,
+        Math.floor((performance.now()-simulationStarted)/10000*result.timeline.length));
+      applySimulatedSample(result.timeline[simulationResult.liveIndex]);
+      renderWorkloadChart();
+      $('progress').value=performance.now()-simulationStarted;
+      $('stage').textContent='Stochastic draw '+(simulationResult.liveIndex+1)+' of '+result.timeline.length+
+        ' · context profiles '+result.contexts.length;
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
     active(run);
     assessed=true;
-    $('progress').value=benchmarkDuration;
+    simulationResult.liveIndex=result.timeline.length-1;
+    applySimulatedSample(result.timeline.at(-1));
+    renderWorkloadChart();
+    $('progress').value=10000;
     $('state').textContent='Simulation complete';
-    $('stage').textContent=result.n+' samples · '+(result.level?'Apple profile calibration':'Specification priors')+
-      (result.n===2048?' · sample limit reached':' · intervals stabilized');
+    $('stage').textContent=result.samples+' stochastic draws · '+catalog[traceIndex][0]+' · context profiles '+result.contexts.length;
   } finally {
     worker?.terminate();
     if(url) URL.revokeObjectURL(url);
@@ -903,6 +932,14 @@ function updateInputs() {
     ?'The trace samples modeled CPU/GPU activity and memory demand. Model speeds show the central 90% prediction interval for successful, estimable placements.'
     :'The timeline shows browser workload activity and the app’s own allocations.';
   $('simulationOptions').hidden=!selectedHardware;
+  const leftAxis=$('traceUnit'),rightAxis=$('memoryUnit');
+  const axisOptions=selectedHardware
+    ? {left:[['memory','Memory / headroom (GiB)']],right:[['throughput','Prompt / decode (tok/s)']]}
+    : {left:[['percent','Activity %'],['fraction','Activity 0–1']],right:[['MiB','MiB'],['GiB','GiB']]};
+  const preserve=(select,options)=>{const value=select.value;select.replaceChildren(...options.map(([key,label])=>new Option(label,key)));select.value=options.some(([key])=>key===value)?value:options[0][0];};
+  preserve(leftAxis,axisOptions.left);preserve(rightAxis,axisOptions.right);
+  $('traceUnitLabel').firstChild.textContent=selectedHardware?'Memory axis':'Left axis';
+  $('memoryUnitLabel').firstChild.textContent=selectedHardware?'Throughput axis':'Right axis';
   $('benchmarkEstimateHeading').textContent=selectedHardware?'Simulated Est.':'Computed Est.';
   $('speedHeading').textContent=selectedHardware?'Simulated speed estimate':'Browser-derived speed estimate';
   $('run').textContent=selectedHardware?'Run simulation':'Run benchmark';

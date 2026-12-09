@@ -399,6 +399,7 @@ progress::-moz-progress-bar { background: var(--primary); border-radius: 999px; 
   justify-content: space-between;
   gap: 0.5rem;
 }
+.trace-settings { margin-left: auto; min-width: 2.4rem; padding-inline: .55rem; font-size: 1.05rem; }
 
 .trace-controls label {
   display: flex;

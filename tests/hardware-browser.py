@@ -112,7 +112,7 @@ try:
     started = time.monotonic()
     evaluate("$('run').click()")
     wait_ready()
-    assert time.monotonic()-started >= 30
+    assert time.monotonic()-started >= 10
     assert evaluate("assessed && $('state').textContent==='Simulation complete' && simulationResult.contexts.length>=6 && $('trace')._workloadPlot.rows.length===simulationResult.contexts.length")
     assert evaluate("!$('simulationConditions').hidden && $('simulationRunSeed').textContent.includes(String(simulationResult.seed))")
     assert evaluate("Array.from($('rows').rows).some(row=>row.cells[7].textContent!=='Not Benchmarked')")

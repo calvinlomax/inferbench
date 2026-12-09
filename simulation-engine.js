@@ -282,6 +282,7 @@ function createSimulationEngine(calibration) {
       context, memory:[], headroom:[], prompt:[], decode:[], latency:[],
       full:0, partial:0, success:0
     }));
+    const timeline=[];
     for(let sampleIndex=0;sampleIndex<samples;sampleIndex++){
       const draw=state(hardware,config,fitted,normal);
       for(const [key,values] of Object.entries(conditions)) if(draw[key]!=null) values.push(draw[key]);
@@ -304,11 +305,18 @@ function createSimulationEngine(calibration) {
         if(decode>0)row.decode.push(decode);
         if(prompt>0)row.prompt.push(prompt);
         if(decode>0)row.latency.push(1/decode*config.sequences);
+        if(row.context===config.tokens) timeline.push({
+          memory:activeMemory,headroom:row.headroom.at(-1),prompt:prompt??null,
+          decode:decode??null,latency:decode>0?1/decode*config.sequences:null,
+          full:fit.kind==='full',partial:fit.kind==='split',
+          matmul:draw.gpuCompute,attention:draw.gpuCompute>0?draw.gpuCompute/Math.max(.001,model.attentionGFlops):null,
+          copy:draw.gpuBandwidth,temperature:draw.thermal,efficiency:draw.efficiency
+        });
       }
     }
     const percentile=values=>values.length?range(values):[null,null,null];
     return {
-      seed,samples,calibrationLevel:fitted.level,
+      seed,samples,calibrationLevel:fitted.level,timeline,
       conditions:Object.fromEntries(Object.entries(conditions).map(([key,values])=>[key,range(values)])),
       contexts:rows.map(row=>({
         context:row.context,
