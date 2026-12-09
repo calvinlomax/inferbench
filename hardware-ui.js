@@ -65,7 +65,7 @@
       const add=document.createElement('button');add.type='button';add.className='button';add.textContent='Add';
       add.onclick=()=>{const qty=Number($('hardwareQuantity').value),node=$('hardwareNode').value.trim();
         if(!Number.isInteger(qty)||qty<1||qty>128||!node){status('Enter a quantity from 1 to 128 and a node ID.');return;}
-        state.items.push(HardwareEngine.createItem(r,qty,node));refresh();status('Added '+r.name+'.');$('hardwareDialog').close();};
+        state.items.push(HardwareEngine.createItem(r,qty,node));window.resetBenchmarkForHardware?.();refresh();status('Added '+r.name+'.');$('hardwareDialog').close();};
       head.append(title,add);card.append(head);
       const line=document.createElement('p');line.textContent=spec(r);card.append(line);
       const detail=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Specifications and sources';detail.append(summary);
@@ -86,8 +86,8 @@
       const card=document.createElement('article');card.className='custom-item';
       const head=document.createElement('div');head.className='head';
       const name=document.createElement('span');name.textContent=r.name;
-      const duplicate=document.createElement('button');duplicate.className='button';duplicate.textContent='Duplicate';duplicate.onclick=()=>{const copy=structuredClone(item);copy.instanceId=crypto.randomUUID();state.items.push(copy);refresh();};
-      const remove=document.createElement('button');remove.className='button';remove.textContent='Remove';remove.onclick=()=>{state.items.splice(state.items.indexOf(item),1);refresh();};head.append(name,duplicate,remove);card.append(head);
+      const duplicate=document.createElement('button');duplicate.className='button';duplicate.textContent='Duplicate';duplicate.onclick=()=>{const copy=structuredClone(item);copy.instanceId=crypto.randomUUID();state.items.push(copy);window.resetBenchmarkForHardware?.();refresh();};
+      const remove=document.createElement('button');remove.className='button';remove.textContent='Remove';remove.onclick=()=>{state.items.splice(state.items.indexOf(item),1);window.resetBenchmarkForHardware?.();refresh();};head.append(name,duplicate,remove);card.append(head);
       const controls=document.createElement('div');controls.className='controls';
       function field(label,value,change,type='text') {const wrap=document.createElement('label');wrap.textContent=label;const input=document.createElement('input');input.type=type;input.value=value??'';if(type==='number'){input.min='0';input.step='any';}input.onchange=()=>change(input.value);wrap.append(input);controls.append(wrap);}
       field('Node ID',item.node,value=>{item.node=value.trim()||'node-1';refresh();});
@@ -137,7 +137,7 @@
   $('hardwareSummaryOpen').onclick=()=>{$('hardwareSummaryDialog').showModal();summary();};
   $('filtersOpen').onclick=()=>{const filters=$('hardwareFilters');filters.hidden=!filters.hidden;$('filtersOpen').setAttribute('aria-expanded',String(!filters.hidden));};
   for(const [tab,panel,other,otherPanel] of [['tabCatalog','catalogPanel','tabCustom','customPanel'],['tabCustom','customPanel','tabCatalog','catalogPanel']])$(tab).onclick=()=>{$(panel).hidden=false;$(otherPanel).hidden=true;$(tab).setAttribute('aria-selected','true');$(other).setAttribute('aria-selected','false');};
-  $('addManualHardware').onclick=()=>{state.items.push(HardwareEngine.createItem(null));refresh();};
+  $('addManualHardware').onclick=()=>{state.items.push(HardwareEngine.createItem(null));window.resetBenchmarkForHardware?.();refresh();};
   $('duplicateHardware').onclick=()=>{const copies=state.items.map(i=>({...structuredClone(i),instanceId:crypto.randomUUID(),node:i.node+'-copy'}));state.items.push(...copies);refresh();};
   $('addLink').onclick=()=>{const from=$('linkFrom').value.trim(),to=$('linkTo').value.trim(),n=$('linkBandwidth').value;
     if(!from||!to||($('linkScope').value!=='within-node'&&from===to)){status('Select valid node IDs for this connection level.');return;}
@@ -150,7 +150,7 @@
       for(const v of Object.values(i.override||{}))if(typeof v==='number'&&(!Number.isFinite(v)||v<0))throw new Error('Invalid numeric override.');
     }
     for(const link of value.links)if(!link.from||!link.to||(link.bandwidthGBs!==null&&(!Number.isFinite(link.bandwidthGBs)||link.bandwidthGBs<0)))throw new Error('Invalid connection.');
-    state.items=value.items;state.links=value.links;refresh();}
+    state.items=value.items;state.links=value.links;window.resetBenchmarkForHardware?.();refresh();}
   $('saveHardware').onclick=()=>{try{localStorage.setItem(storageKey,JSON.stringify(safePayload()));status('Saved in this browser.');}catch{status('Browser storage unavailable; export JSON instead.');}};
   $('loadHardware').onclick=()=>{try{loadPayload(JSON.parse(localStorage.getItem(storageKey)));status('Loaded saved configuration.');}catch(error){status('Load failed: '+error.message);}};
   $('exportHardware').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(safePayload(),null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='inferbench-hardware.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};

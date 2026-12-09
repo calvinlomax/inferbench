@@ -610,6 +610,27 @@ async function runBenchmark() {
     renderResults();
   }
 }
+function resetBenchmarkForHardware() {
+  if (current) current.abort();
+  measured.cpu = {};
+  measured.gpu = {};
+  assessed = false;
+  tracking.points = [];
+  tracking.peak = 0;
+  tracking.bytes = 0;
+  tracking.cpuTime = tracking.gpuTime = 0;
+  tracking.cursor = tracking.interval = performance.now();
+  graphResetAt = performance.now();
+  updateMetrics();
+  setBytes(0);
+  if (!current) {
+    $('state').textContent = 'Ready';
+    $('stage').textContent = 'Hardware changed; run the benchmark to measure this configuration.';
+    renderResults();
+  }
+  drawTrace();
+}
+window.resetBenchmarkForHardware = resetBenchmarkForHardware;
 function capacity(id) {
   const field = $(id);
   return field.validity.valid && field.value !== '' ? Number(field.value) : 0;
