@@ -66,6 +66,8 @@ GitHub Pages serves every generated browser asset as-is.
 
 ### Selected hardware simulation
 
+The model table lists memory fit before a run. A simulation adds separate estimates for every catalog build at the selected context and sequence count. Choose an exact build in **Chart model / build** to see its context sweep in diagnostics. Use **Chart data by context** for the numeric intervals or **Replay sampled runs** for the optional ten-second playback.
+
 The simulation runs from local assets in a Blob Web Worker. Browsers that cannot start the worker run the same sampler in short asynchronous chunks. Each run draws a seed from the browser's cryptographic RNG. To replay, enter the displayed seed with the same hardware, workload, and simulation version.
 
 The model follows [Vidur's profiling approach](https://arxiv.org/abs/2405.05465) by estimating operator performance from measured reference workloads and applying analytical bounds for unprofiled cases. Effective decode bandwidth and prompt compute are calibrated on M1–M3 observations from the [llama.cpp Metal Llama 7B profiling set](https://github.com/ggml-org/llama.cpp/discussions/4167), build `8e672ef`. Normal updates on logit bandwidth fractions and log prompt compute partially pool evidence across the Apple GPU family, generation, and exact SKU. Independent M4 rows from the same build are held out. Other hardware uses wider specification-based priors. The catalog provides nominal ceilings. Runtime load, free memory, thermal behavior, allocator efficiency, and format transfer are scenario assumptions with explicit priors. The validation set does not measure those variables or establish accuracy across vendors, model families, or native runtimes.

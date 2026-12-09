@@ -84,7 +84,7 @@ try:
     wait_ready()
     initial = evaluate("({state:document.getElementById('state').textContent,metrics:document.querySelectorAll('.metric').length,stylesheetLoaded:document.querySelector('link[rel=stylesheet]').sheet!==null})")
     print(json.dumps({'initial':initial, 'errors':errors}), flush=True)
-    assert initial['state'] == 'Ready' and initial['metrics'] == 4
+    assert initial['state'] == 'Ready' and initial['metrics'] == 8
     assert initial['stylesheetLoaded']
     assert evaluate("getComputedStyle(document.documentElement).colorScheme") == 'dark'
     print(json.dumps({'catalog_count':evaluate('hardwareCatalog.length'), 'catalog_errors':evaluate('HardwareEngine.validateCatalog(hardwareCatalog)')}),flush=True)
@@ -102,61 +102,81 @@ try:
     assert evaluate("!selectedHardware && $('hardwareSummaryOpen').hidden && $('benchmarkEstimateHeading').textContent==='Computed Est.'")
     assert evaluate("HardwareEngine.identify(hardwareWorkspace.all,{identity:'ANGLE (Apple, Apple M1 Max)',arch:'arm',ram:8,threads:10})==='Mac Studio M1'")
     assert evaluate("HardwareEngine.identify(hardwareWorkspace.all,{identity:'NVIDIA GeForce RTX 5070 Ti',arch:'x86',vram:16})==='RTX 5070 Ti'")
+    def viewport(width, height):
+        send('Emulation.setDeviceMetricsOverride', {'width':width, 'height':height, 'deviceScaleFactor':1, 'mobile':False})
+
+    viewport(1363,936)
+    assert evaluate("$('models-title').getBoundingClientRect().top<360 && $('localDiagnostics').hidden")
     auto_fields = evaluate('hardwareFields.map(id=>$(id).value)')
-    evaluate('document.getElementById("hardwareOpen").click()')
-    assert evaluate('document.getElementById("hardwareDialog").open')
-    evaluate('document.getElementById("hardwareSearch").value="Mac Studio"; document.getElementById("hardwareSearch").dispatchEvent(new Event("input"))')
-    assert evaluate('document.getElementById("hardwareResults").children.length') > 0
-    evaluate('document.getElementById("hardwareSearch").value="Mac Stuio"; document.getElementById("hardwareSearch").dispatchEvent(new Event("input"))')
-    assert evaluate('document.getElementById("hardwareResults").children.length') > 0
-    evaluate('document.querySelector("#hardwareResults button").click()')
-    assert evaluate('hardwareWorkspace.state.items.length') == 1
-    assert evaluate("selectedHardware.name.startsWith('Mac Studio M') && capacity('ram')>0 && $('vram').value==='' && $('telemetry-title').textContent.endsWith(selectedHardware.name)")
-    assert evaluate("!$('hardwareSummaryOpen').hidden && !$('hardwareSelectionActions').hidden && $('benchmarkEstimateHeading').textContent==='Simulated Est.'")
-    assert evaluate("Array.from($('rows').rows).every(row=>row.cells[7].textContent==='Not Benchmarked')")
-    started = time.monotonic()
-    evaluate("$('run').click()")
-    wait_ready()
-    assert time.monotonic()-started >= 10
-    assert evaluate("assessed && $('state').textContent==='Simulation complete' && simulationResult.contexts.length>=6 && $('trace')._workloadPlot.rows.length===simulationResult.contexts.length")
-    assert evaluate("!$('simulationConditions').hidden && $('simulationRunSeed').textContent.includes(String(simulationResult.seed))")
-    assert evaluate("Array.from($('rows').rows).some(row=>row.cells[7].textContent!=='Not Benchmarked')")
-    evaluate("$('hardwareSelectNew').click()")
-    assert evaluate("$('hardwareDialog').open")
-    evaluate("""$('hardwareSearch').value='Raspberry Pi 5';
+    evaluate("$('hardwareOpen').focus(); $('hardwareOpen').click()")
+    assert evaluate("$('hardwareDialog').open && document.activeElement===$('hardwareSearch')")
+    send('Input.dispatchKeyEvent', {'type':'keyDown','key':'Tab','code':'Tab','windowsVirtualKeyCode':9})
+    send('Input.dispatchKeyEvent', {'type':'keyUp','key':'Tab','code':'Tab','windowsVirtualKeyCode':9})
+    assert evaluate("document.activeElement===$('filtersOpen')")
+    send('Input.dispatchKeyEvent', {'type':'keyDown','key':'Escape','code':'Escape','windowsVirtualKeyCode':27})
+    send('Input.dispatchKeyEvent', {'type':'keyUp','key':'Escape','code':'Escape','windowsVirtualKeyCode':27})
+    assert evaluate("!$('hardwareDialog').open && document.activeElement===$('hardwareOpen')")
+    evaluate("""$('hardwareOpen').click(); $('hardwareSearch').value='Mac mini M4';
         $('hardwareSearch').dispatchEvent(new Event('input'));
         document.querySelector('#hardwareResults button').click()""")
-    assert evaluate("selectedHardware.name==='Raspberry Pi 5' && topology()==='unified' && capacity('ram')>0 && hardwareWorkspace.state.items.length===1")
-    assert evaluate("$('hardwareSummaryOpen').getBoundingClientRect().top > $('context').getBoundingClientRect().bottom && $('trace')._plot.top>=24")
-    evaluate("""$('hardwareSearch').value='Mac Studio';
-        $('hardwareSearch').dispatchEvent(new Event('input'));
-        $('redetect').click()""")
-    assert evaluate('hardwareFields.map(id=>$(id).value)') == auto_fields
-    assert evaluate("!selectedHardware && !assessed && tracking.points.length===0 && $('hardwareSummaryOpen').hidden && $('benchmarkEstimateHeading').textContent==='Computed Est.'")
-    evaluate("$('hardwareOpen').click(); document.querySelector('#hardwareResults button').click()")
-    assert evaluate('hardwareWorkspace.state.items.length') == 1
-    evaluate("""window.nativeWorkerForTest=window.Worker; window.Worker=undefined;
-        $('simulationSeed').value='42'; $('run').click()""")
-    assert evaluate("simulationResult?.seed===42 && simulationResult.samples===512")
-    evaluate("window.Worker=window.nativeWorkerForTest; $('redetect').click()")
+    assert evaluate("selectedHardware.name.startsWith('Mac mini M4') && hardwareWorkspace.state.items.length===1")
+    assert evaluate("$('localDiagnostics').hidden && !$('simulationOptions').hidden && $('simulationDiagnostics').hidden")
+    assert evaluate("[...$('rows').rows].every(row=>row.cells[3].textContent==='Not simulated')")
+    build = 'qwen2.5:0.5b-instruct-q4_K_M'
+    evaluate(f"$('chartBuild').value={json.dumps(build)}; $('simulationSeed').value='42'; $('run').click()")
     wait_ready()
-    assert evaluate("!selectedHardware && !assessed && tracking.points.length===0 && !$('run').disabled && $('stop').disabled")
-    evaluate("$('hardwareOpen').click(); document.querySelector('#hardwareResults button').click()")
-    evaluate('document.getElementById("tabCustom").click()')
-    assert evaluate('!document.getElementById("customPanel").hidden')
-    assert evaluate('document.getElementById("hardwareSummary").textContent.length') > 0
-    evaluate("document.getElementById('saveHardware').click()")
-    assert evaluate("!!localStorage.getItem('inferbench.hardware.saved.v1')")
-    evaluate("document.getElementById('addManualHardware').click()")
-    assert evaluate('hardwareWorkspace.state.items.length') == 2
-    assert evaluate("selectedHardware.name==='Custom hardware' && memorySources.ram.startsWith('Hardware catalog')")
-    evaluate("document.getElementById('duplicateHardware').click()")
-    assert evaluate('hardwareWorkspace.state.items.length') == 4
-    evaluate("document.getElementById('loadHardware').click()")
-    assert evaluate('hardwareWorkspace.state.items.length') == 1
-    evaluate("document.getElementById('linkFrom').value='a';document.getElementById('linkTo').value='b';document.getElementById('addLink').click()")
-    assert evaluate('hardwareWorkspace.state.links.length') == 1
-    evaluate("document.getElementById('exportHardware').click()")
+    assert evaluate("""(() => {
+        const small=simulationResult.predictions.get('qwen2.5:0.5b-instruct-q4_K_M');
+        const giant=simulationResult.predictions.get('deepseek-r1:671b-q4_K_M');
+        return small?.full>.95 && giant?.fail>.95 && small.rates[1]>0 && giant.rates[1]===null &&
+            $('state').textContent==='Simulation complete' && !$('simulationDiagnostics').hidden &&
+            !/NaN|Infinity/.test($('rows').textContent);
+    })()""")
+    assert evaluate("""normalizePrediction({full:0,split:1,fail:0,unknown:0,fullCI:[0,.01],
+        splitCI:[.99,1],fitCI:[.99,1],fitOrUnknownCI:[.99,1]}).outcome===1""")
+    evaluate("window.completedRun=simulationResult; $('query').value='DeepSeek'; $('query').dispatchEvent(new Event('input'))")
+    assert evaluate("simulationResult===window.completedRun && $('chartBuild').value===simulationResult.build")
+    evaluate("$('query').value=''; $('query').dispatchEvent(new Event('input')); $('run').click()")
+    wait_ready()
+    assert evaluate("JSON.stringify([...simulationResult.predictions])===JSON.stringify([...completedRun.predictions])")
+    evaluate("$('simulationSeed').value=''; $('run').click()")
+    wait_ready()
+    assert evaluate("simulationResult.seed!==completedRun.seed && JSON.stringify([...simulationResult.predictions])!==JSON.stringify([...completedRun.predictions])")
+    evaluate("$('context').value='8192'; $('context').dispatchEvent(new Event('input'))")
+    assert evaluate("!simulationResult && $('stage').textContent.includes('Settings changed')")
+    evaluate("""window.nativeWorkerForTest=window.Worker; window.Worker=undefined;
+        $('run').click(); $('stop').click()""")
+    wait_ready()
+    assert evaluate("!simulationResult && $('state').textContent==='Stopped'")
+    evaluate("""$('run').click(); $('context').value='16384'; $('context').dispatchEvent(new Event('input'))""")
+    wait_ready()
+    assert evaluate("!simulationResult && $('state').textContent==='Ready' && $('stage').textContent.includes('Settings changed')")
+    evaluate("$('run').click()")
+    wait_ready()
+    assert evaluate("simulationResult?.samples===512 && simulationResult?.predictions.size===catalog.length")
+    evaluate("window.Worker=window.nativeWorkerForTest")
+    viewport(390,844)
+    assert evaluate("document.documentElement.scrollWidth<=390 && $('rows').closest('.table-scroll').scrollWidth<=$('rows').closest('.table-scroll').clientWidth")
+    evaluate("""$('query').value=catalog.reduce((a,b)=>a[0].length>b[0].length?a:b)[1];
+        $('query').dispatchEvent(new Event('input')); $('rows').querySelector('button').focus()""")
+    assert evaluate("document.activeElement.className==='model-details'")
+    send('Input.dispatchKeyEvent', {'type':'keyDown','key':'Enter','code':'Enter','windowsVirtualKeyCode':13,
+        'text':'\r','unmodifiedText':'\r'})
+    send('Input.dispatchKeyEvent', {'type':'keyUp','key':'Enter','code':'Enter','windowsVirtualKeyCode':13})
+    dialog = evaluate("({open:$('modelDialog').open,width:$('modelDialog').clientWidth,scroll:$('modelDialog').scrollWidth})")
+    assert dialog['open'] and dialog['scroll']<=dialog['width']+1, dialog
+    evaluate("$('modelDialog').close(); $('hardwareSelectNew').click(); $('tabCustom').click(); $('addManualHardware').click()")
+    assert evaluate("$('hardwareDialog').open && hardwareWorkspace.state.items.length===1 && $('customItems').children.length===2")
+    evaluate("$('hardwareDialog').close()")
+    assert evaluate("hardwareWorkspace.state.items.length===1 && selectedHardware.name.startsWith('Mac mini M4')")
+    evaluate("$('hardwareSelectNew').click(); $('tabCustom').click(); $('browseComponents').click(); document.querySelector('#hardwareResults button').click()")
+    assert evaluate("$('hardwareDialog').open && hardwareWorkspace.state.items.length===1")
+    evaluate("$('applyHardware').click()")
+    assert evaluate("!$('hardwareDialog').open && selectedHardware.name==='Custom hardware' && hardwareWorkspace.state.items.length===2")
+    viewport(780,936)
+    assert evaluate("document.body.style.zoom='2'; document.documentElement.scrollWidth<=780")
+    evaluate("document.body.style.zoom=''; $('redetect').click()")
+    assert evaluate('hardwareFields.map(id=>$(id).value)') == auto_fields
     assert not errors, errors
     print('PASS: hardware catalog, search, modal, configuration and summary',flush=True)
 

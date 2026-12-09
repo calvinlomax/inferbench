@@ -15,36 +15,52 @@ let importedGpus = [], importedAt = '';
 const stages = {matmul:'FP32 matrix multiplication', attention:'Causal attention', decode:'Packed Q4 matrix–vector', copy:'Streaming memory copy'};
 const workload = Object.keys(stages);
 const tracking = {cpu:false, gpu:false, bytes:0, peak:0, cursor:0, cpuTime:0, gpuTime:0, interval:0, points:[]};
-let current = null, assessed = false;
+let current = null, assessed = false, localMeasuredAt = null, localSnapshot = null;
 const simulationEngine = createSimulationEngine(simulationCalibration);
 let simulationResult = null;
-let graphPaused = false, graphResetAt = 0;
+let graphPaused = false, graphResetAt = 0, frozenTrace = null;
 const visibleSeries = {cpu:true,gpu:true,mem:true};
 
 const metricSpec = [
   ['matmul','FP32 matmul','GFLOP/s'],['attention','Causal attention','queries/s'],
   ['decode','Q4 decode','Gweights/s'],['copy','Memory copy','GB/s']
 ];
-for (const [stage,label,unit] of metricSpec) {
-  const box=document.createElement('div');box.className='metric';
-  const title=document.createElement('small');title.textContent=label+' · '+unit;
-  const cpu=document.createElement('div');cpu.innerHTML='CPU <b id="cpu-'+stage+'">—</b>';
-  const gpu=document.createElement('div');gpu.innerHTML='GPU <b id="gpu-'+stage+'">—</b>';
-  const ratio=document.createElement('small');ratio.id='speedup-'+stage;ratio.textContent='GPU speedup —';
-  box.append(title,cpu,gpu,ratio);$('metrics').append(box);
+for(const [device,name] of [['cpu','CPU workers'],['gpu','WebGPU adapter']]){
+  const group=document.createElement('section');
+  const heading=document.createElement('h4');
+  heading.textContent=name;group.append(heading);
+  for(const [stage,label,unit] of metricSpec){
+    const box=document.createElement('div');box.className='metric';
+    const title=document.createElement('small');title.textContent=label+' · '+unit;
+    const value=document.createElement('b');value.id=device+'-'+stage;value.textContent='—';
+    box.append(title,value);
+    if(device==='gpu'){
+      const ratio=document.createElement('small');ratio.id='speedup-'+stage;ratio.hidden=true;
+      box.append(ratio);
+    }
+    group.append(box);
+  }
+  $('metrics').append(group);
 }
 for (let i = names.length - 1; i >= 0; i--) $('filter').add(new Option(names[i], i));
+for (const [name,tag,quant] of catalog) $('chartBuild').add(new Option(name+' · '+quant+' ('+tag+')',tag));
+$('traceUnit').append(new Option('Activity %','percent'),new Option('Activity 0–1','fraction'));
+$('memoryUnit').append(new Option('MiB'),new Option('GiB'));
 
 const number = (value, digits=1) => value.toLocaleString(undefined,{maximumFractionDigits:digits});
 function updateMetrics() {
   for (const [stage,,unit] of metricSpec) {
     for (const device of ['cpu','gpu']) {
       const value=measured[device][stage];
-      $(device+'-'+stage).textContent=value===null?'Unavailable':value?number(value,value<10?2:1)+' '+unit:'—';
+      $(device+'-'+stage).textContent=Number.isFinite(value)&&value>0?number(value,value<10?2:1)+' '+unit:'—';
     }
     const c=measured.cpu[stage],g=measured.gpu[stage];
-    $('speedup-'+stage).textContent=c>0&&g>0?'GPU speedup '+number(g/c,2)+'×':'GPU speedup —';
+    $('speedup-'+stage).hidden=!(c>0&&g>0);
+    if(c>0&&g>0) $('speedup-'+stage).textContent='GPU speedup '+number(g/c,2)+'×';
   }
+  $('measurementTime').textContent=localMeasuredAt?'Last completed measurement · '+localMeasuredAt.toLocaleString():'';
+  $('gpuAvailability').textContent=!detected.adapter?'WebGPU unavailable here. CPU benchmark available.':
+    localMeasuredAt&&workload.some(kind=>!measured.gpu[kind])?'Some WebGPU results are unavailable in this browser.':'';
 }
 function setPhase(device, value) {
   integrate(performance.now());
@@ -60,108 +76,169 @@ function setBytes(bytes) {
   tracking.bytes = bytes;
   tracking.peak = Math.max(tracking.peak, bytes);
 }
-function sample(simulatedPoint) {
+function sample() {
   const now=performance.now(),delta=Math.max(1,now-tracking.interval);
   integrate(now);
-  if (!graphPaused) {
-    const point=simulatedPoint??{cpu:Math.min(1,tracking.cpuTime/delta),gpu:Math.min(1,tracking.gpuTime/delta),mem:tracking.bytes/MiB};
-    tracking.points.push({time:now,...point});
-    tracking.points=tracking.points.filter(point=>now-point.time<=120500&&point.time>=graphResetAt);
-  }
+  tracking.points.push({time:now,cpu:Math.min(1,tracking.cpuTime/delta),gpu:Math.min(1,tracking.gpuTime/delta),mem:tracking.bytes/MiB});
+  tracking.points=tracking.points.filter(point=>now-point.time<=120500&&point.time>=graphResetAt);
   tracking.interval=now;tracking.cpuTime=tracking.gpuTime=0;
   const heap=performance.memory?.usedJSHeapSize;
-  $('alloc').textContent=(selectedHardware?'Modeled working set ':'Tensor buffers ')+number(tracking.bytes/MiB)+' MiB · peak '+number(tracking.peak/MiB)+' MiB'+
-    (selectedHardware?'':' · JS heap '+(Number.isFinite(heap)?'≈ '+number(heap/MiB)+' MiB':'unavailable'));
+  $('alloc').textContent='App tensor buffers '+number(tracking.bytes/MiB)+' MiB · peak '+number(tracking.peak/MiB)+' MiB'+
+    ' · JS heap '+(Number.isFinite(heap)?'≈ '+number(heap/MiB)+' MiB':'unavailable');
   drawTrace();
 }
+const simulationViews = {
+  memory:['Memory demand','GiB',['memory']],
+  headroom:['Full-GPU headroom','GiB',['headroom']],
+  split:['Partial-offload headroom','GiB',['gpuSplitHeadroom','hostSplitHeadroom']],
+  prompt:['Prefill speed','tok/s',['prompt']],
+  decode:['Decode speed','tok/s',['decode']],
+  latency:['Decode latency','ms/token',['latency']],
+  fit:['Fit probability','%',['full','partial']]
+};
+const seriesNames={gpuSplitHeadroom:'GPU placement headroom',hostSplitHeadroom:'Host headroom',
+  full:'Full GPU',partial:'Partial offload'};
+function chartInterval(row,key) {
+  if(key==='full'||key==='partial'){
+    const ci=key==='full'?row.fullCI:row.splitCI;
+    return [ci[0],row[key],ci[1]].map(value=>value*100);
+  }
+  return key==='latency'?row[key].map(value=>value===null?null:value*1000):row[key];
+}
 function renderWorkloadChart() {
-  const canvas=$('trace'),w=canvas.clientWidth,h=canvas.clientHeight;
-  if(!w||!h||!simulationResult?.contexts?.length)return;
-  const dpr=Math.min(devicePixelRatio||1,2),width=Math.round(w*dpr),height=Math.round(h*dpr);
+  const canvas=$('workloadChart'),w=canvas.clientWidth,h=canvas.clientHeight;
+  const result=simulationResult;
+  if(!w||!h||!result||result.build!==$('chartBuild').value)return;
+  const dpr=Math.min(devicePixelRatio||1,2);
+  const width=Math.round(w*dpr),height=Math.round(h*dpr);
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
   const ctx=canvas.getContext('2d');if(!ctx)return;
   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
-  const left=58,right=w-58,top=34,bottom=h-32,rows=simulationResult.contexts;
-  const maxMem=Math.max(...rows.map(row=>row.memory[2]||0),1);
-  const rates=rows.flatMap(row=>[row.prompt[2]||0,row.decode[2]||0]);
-  const maxRate=Math.max(...rates,1);
-  const x=(context)=>left+(Math.log2(context/rows[0].context)/Math.log2(rows.at(-1).context/rows[0].context))*(right-left);
-  const yMem=value=>bottom-(value/maxMem)*(bottom-top);
-  const yRate=value=>bottom-(value/maxRate)*(bottom-top);
-  ctx.font='11px system-ui';
+  const [title,unit,keys]=simulationViews[$('simulationView').value];
+  const left=46,right=w-15,top=30,bottom=h-27,rows=result.contexts;
+  const values=rows.flatMap(row=>keys.flatMap(key=>chartInterval(row,key))).filter(Number.isFinite);
+  const lo=Math.min(0,...values),hi=unit==='%'?100:Math.max(.01,...values);
+  const span=Math.log2(rows.at(-1).context/rows[0].context);
+  const x=context=>left+Math.log2(context/rows[0].context)/span*(right-left);
+  const y=value=>bottom-(value-lo)/(hi-lo)*(bottom-top);
+  ctx.font='11px system-ui';ctx.lineWidth=1;
   for(let i=0;i<=4;i++){
-    const y=bottom-(bottom-top)*i/4;
-    ctx.strokeStyle='#345057';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();
-    ctx.fillStyle='#aec9cf';ctx.textAlign='right';ctx.fillText(number(maxMem*i/4,1)+' GiB',left-7,y+3);
-    ctx.textAlign='left';ctx.fillText(number(maxRate*i/4,0)+' tok/s',right+7,y+3);
+    const value=lo+(hi-lo)*i/4, py=y(value);
+    ctx.strokeStyle='#345057';ctx.beginPath();ctx.moveTo(left,py);ctx.lineTo(right,py);ctx.stroke();
+    ctx.fillStyle='#aec9cf';ctx.textAlign='right';ctx.fillText(number(value,1),left-5,py+3);
   }
-  ctx.fillStyle='#c3dce0';ctx.textAlign='left';ctx.fillText('Memory / headroom (GiB)',left,15);
-  ctx.textAlign='right';ctx.fillText('Prompt / decode (tok/s)',right,15);
+  ctx.textAlign='left';ctx.fillText(title+' ('+unit+')',left,15);
   for(const row of rows){
-    ctx.fillStyle='#a9c7cc';ctx.textAlign='center';ctx.fillText(row.context>=1024?(row.context/1024)+'k':row.context,x(row.context),h-10);
+    ctx.textAlign='center';ctx.fillText(row.context>=1024?(row.context/1024)+'k':row.context,x(row.context),h-8);
   }
-  const band=(selector,color,scale)=>{
-    ctx.beginPath();rows.forEach((row,index)=>{const point=row[selector];if(point[2]==null)return;const px=x(row.context),py=scale(point[2]);index?ctx.lineTo(px,py):ctx.moveTo(px,py);});
-    for(let index=rows.length-1;index>=0;index--){const point=rows[index][selector];if(point[0]!=null)ctx.lineTo(x(rows[index].context),scale(point[0]));}
-    ctx.closePath();ctx.fillStyle=color+'22';ctx.fill();
-  };
-  band('memory','#ffb45c',yMem);band('prompt','#ab91ff',yRate);band('decode','#37e0bd',yRate);
-  const line=(selector,color,scale)=>{
-    ctx.beginPath();rows.forEach((row,index)=>{const value=row[selector][1];if(value==null)return;const px=x(row.context),py=scale(value);index?ctx.lineTo(px,py):ctx.moveTo(px,py);});
-    ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.stroke();
-  };
-  line('memory','#ffb45c',yMem);line('prompt','#ab91ff',yRate);line('decode','#37e0bd',yRate);
-  const live=simulationResult.timeline?.[simulationResult.liveIndex??0];
-  if(live){
-    const liveContext=nativeProfile().tokens;
-    const row=rows.reduce((best,candidate)=>Math.abs(candidate.context-liveContext)<Math.abs(best.context-liveContext)?candidate:best,
-      rows[0]);
-    const px=x(row.context);
-    ctx.strokeStyle='#f6f7f8';ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(px,top);ctx.lineTo(px,bottom);ctx.stroke();ctx.setLineDash([]);
-    ctx.fillStyle='#f6f7f8';ctx.textAlign='center';ctx.fillText('live draw',px,top-8);
+  const selected=Number($('context').value);
+  ctx.setLineDash([2,4]);ctx.strokeStyle='#b5c1c5';
+  ctx.beginPath();ctx.moveTo(x(selected),top);ctx.lineTo(x(selected),bottom);ctx.stroke();
+  keys.forEach((key,index)=>{
+    const color=index?'#ffb45c':'#37e0bd';
+    const segments=[[]];
+    for(const row of rows){
+      const interval=chartInterval(row,key);
+      if(interval.every(Number.isFinite)) segments.at(-1).push([x(row.context),interval]);
+      else if(segments.at(-1).length) segments.push([]);
+    }
+    for(const points of segments.filter(segment=>segment.length)){
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      points.forEach(([px,interval],i)=>i?ctx.lineTo(px,y(interval[2])):ctx.moveTo(px,y(interval[2])));
+      for(const [px,interval] of points.slice().reverse())ctx.lineTo(px,y(interval[0]));
+      ctx.closePath();ctx.fillStyle=color+'35';ctx.fill();
+      ctx.setLineDash(index?[5,4]:[]);ctx.strokeStyle=color;
+      ctx.beginPath();
+      points.forEach(([px,interval],i)=>i?ctx.lineTo(px,y(interval[1])):ctx.moveTo(px,y(interval[1])));
+      ctx.stroke();
+      for(const [px,interval] of points){
+        ctx.fillStyle=color;ctx.fillRect(px-2,y(interval[1])-2,4,4);
+      }
+    }
+  });
+  ctx.setLineDash([]);
+  const sampled=result.timeline[result.liveIndex];
+  const key=keys[0];
+  const replayValue=key==='latency'?(sampled?.latency==null?null:sampled.latency*1000):sampled?.[key];
+  if(Number.isFinite(replayValue)&&replayValue>=lo&&replayValue<=hi){
+    ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(x(selected),y(replayValue),4,0,2*Math.PI);ctx.fill();
   }
-  ctx.fillStyle='#c3dce0';ctx.textAlign='left';ctx.fillText('Median line · shaded 90% prediction interval',left,28);
-  $('traceScale').textContent='Context length (tokens) · memory and headroom left · prompt and decode throughput right';
-  canvas._workloadPlot={left,right,top,bottom,rows,x,yMem,yRate,maxMem,maxRate};
+  const labels=keys.map((key,i)=>(i?'Dashed':'Solid')+' '+(key==='hostSplitHeadroom'&&result.shared?'shared pool headroom':seriesNames[key]||title.toLowerCase()));
+  $('simulationLegend').textContent=labels.join(' · ')+
+    (unit==='%'?' · Shaded 95% probability sampling intervals':' · Shaded central 90% prediction intervals')+
+    ' · Vertical marker at '+number(selected,0)+' tokens.'+
+    (['prompt','decode','latency'].includes(keys[0])?' Conditional on successful placements with estimable speed.':'')+
+    (values.length?'':' Values unavailable for this scenario.');
 }
-function applySimulatedSample(sample) {
-  if(!sample)return;
-  measured.gpu={
-    matmul:sample.matmul,attention:sample.attention,decode:sample.decode,copy:sample.copy
-  };
-  measured.cpu={matmul:null,attention:null,decode:null,copy:null};
-  setBytes(sample.memory*GiB);
-  updateMetrics();
-  $('alloc').textContent='Modeled inference memory · '+gib(sample.memory)+' · headroom '+gib(sample.headroom);
+function renderSimulationData(result) {
+  const fragment=document.createDocumentFragment();
+  const [,unit,keys]=simulationViews[$('simulationView').value];
+  for(const row of result.contexts){
+    const line=document.createElement('p');
+    line.textContent=number(row.context,0)+' tokens. '+keys.map(key=>{
+      const [lo,mid,hi]=chartInterval(row,key);
+      const label=key==='hostSplitHeadroom'&&result.shared?'Shared pool headroom':seriesNames[key]||simulationViews[$('simulationView').value][0];
+      return label+' '+(Number.isFinite(mid)?number(mid,2)+' '+unit+' ('+number(lo,2)+'–'+number(hi,2)+')':'Unavailable');
+    }).join(' · ');
+    fragment.append(line);
+  }
+  $('simulationData').replaceChildren(fragment);
+}
+async function replaySimulation() {
+  const result=simulationResult;
+  if(!result||result.build!==$('chartBuild').value)return;
+  $('replaySimulation').disabled=true;
+  const started=performance.now();
+  try {
+    while(simulationResult===result&&$('chartBuild').value===result.build&&performance.now()-started<10000){
+      result.liveIndex=Math.min(result.timeline.length-1,Math.floor((performance.now()-started)*result.timeline.length/10000));
+      const draw=result.timeline[result.liveIndex];
+      if(!draw)break;
+      const placement={full:'Full GPU',split:'Partial offload',fail:'Insufficient memory',unknown:'Undetermined'};
+      $('replayReading').textContent=placement[draw.placement]+' · '+gib(draw.memory)+' demand · '+
+        (Number.isFinite(draw.decode)?number(draw.decode,1)+' tok/s decode':'Decode speed unavailable');
+      renderWorkloadChart();
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
+  } finally {
+    delete result.liveIndex;
+    $('replaySimulation').disabled=false;
+    $('replayReading').textContent='';
+    renderWorkloadChart();
+  }
 }
 function drawTrace() {
-  if(selectedHardware&&simulationResult?.contexts){renderWorkloadChart();return;}
+  if(selectedHardware){renderWorkloadChart();return;}
   const canvas=$('trace'),w=canvas.clientWidth,h=canvas.clientHeight;
   if(!w||!h)return;
   const dpr=Math.min(devicePixelRatio||1,2),width=Math.round(w*dpr),height=Math.round(h*dpr);
   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
   const ctx=canvas.getContext('2d');if(!ctx)return;
   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
-  const left=42,right=w-48,top=30,bottom=h-28,span=Number($('traceWindow').value)*1000;
-  const latest=graphPaused?tracking.points.at(-1)?.time:performance.now();
-  const end=latest??performance.now();
-  const samples=tracking.points.filter(p=>p.time>=end-span);
+  const left=42,right=w-14,top=25,bottom=h-23,span=Number($('traceWindow').value)*1000;
+  const laneGap=28,middle=top+(bottom-top-laneGap)/2,memoryTop=middle+laneGap;
+  const end=frozenTrace?.time??(current?performance.now():tracking.points.at(-1)?.time??performance.now());
+  const samples=(frozenTrace?.points??tracking.points).filter(p=>p.time>=end-span);
   const maxMem=Math.max(32,Math.ceil(Math.max(...samples.map(p=>p.mem),0)/32)*32);
   const percent=$('traceUnit').value==='percent',memGiB=$('memoryUnit').value==='GiB';
   ctx.font='11px system-ui';ctx.lineWidth=1;
-  for(let i=0;i<=4;i++){
-    const y=bottom-(bottom-top)*i/4;
-    ctx.strokeStyle='#345057';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();
-    ctx.fillStyle='#aec9cf';ctx.textAlign='right';ctx.fillText(percent?`${i*25}%`:(i/4).toFixed(2),left-6,y+3);
-    ctx.textAlign='left';ctx.fillText(number(maxMem*i/4/(memGiB?1024:1),memGiB?2:0),right+6,y+3);
+  for(let i=0;i<=2;i++){
+    const activityY=middle-(middle-top)*i/2, memoryY=bottom-(bottom-memoryTop)*i/2;
+    for(const py of [activityY,memoryY]){
+      ctx.strokeStyle='#345057';ctx.beginPath();ctx.moveTo(left,py);ctx.lineTo(right,py);ctx.stroke();
+    }
+    ctx.fillStyle='#aec9cf';ctx.textAlign='right';ctx.fillText(percent?`${i*50}%`:(i/2).toFixed(2),left-6,activityY+3);
+    ctx.fillText(number(maxMem*i/2/(memGiB?1024:1),memGiB?2:0),left-6,memoryY+3);
   }
   ctx.fillStyle='#c3dce0';ctx.textAlign='left';ctx.fillText(percent?'Activity %':'Activity 0–1',left,15);
-  ctx.textAlign='right';ctx.fillText('Buffers '+(memGiB?'GiB':'MiB'),right,15);
+  ctx.fillText('App tensor buffers ('+(memGiB?'GiB':'MiB')+')',left,memoryTop-8);
   for(let i=0;i<=4;i++){const x=left+(right-left)*i/4;ctx.strokeStyle='#29434a';ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();ctx.fillStyle='#a9c7cc';ctx.textAlign='center';ctx.fillText('-'+Math.round(span/1000*(1-i/4))+'s',x,h-8);}
   const x=p=>left+(p.time-(end-span))*(right-left)/span;
   const series=[['cpu','#ab91ff',p=>p.cpu],['gpu','#37e0bd',p=>p.gpu],['mem','#ffb45c',p=>p.mem/maxMem]];
   for(const [key,color,value] of series){
     if(!visibleSeries[key])continue;
+    const laneBottom=key==='mem'?bottom:middle,laneTop=key==='mem'?memoryTop:top;
     const segments=[[]];
     for(const point of samples){
       if(point[key]===null){if(segments.at(-1).length)segments.push([]);}
@@ -169,28 +246,24 @@ function drawTrace() {
     }
     for(const segment of segments.filter(points=>points.length)){
       const line=()=>segment.forEach((p,i)=>{
-        const y=bottom-Math.min(1,value(p))*(bottom-top);
+        const y=laneBottom-Math.min(1,value(p))*(laneBottom-laneTop);
         if(i)ctx.lineTo(x(p),y);else ctx.moveTo(x(p),y);
       });
       ctx.beginPath();line();
-      ctx.lineTo(x(segment.at(-1)),bottom);ctx.lineTo(x(segment[0]),bottom);ctx.closePath();ctx.fillStyle=color+'28';ctx.fill();
-      ctx.beginPath();line();ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.stroke();
+      ctx.lineTo(x(segment.at(-1)),laneBottom);ctx.lineTo(x(segment[0]),laneBottom);ctx.closePath();ctx.fillStyle=color+'28';ctx.fill();
+      ctx.setLineDash(key==='gpu'?[5,4]:key==='mem'?[2,3]:[]);
+      ctx.beginPath();line();ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.stroke();ctx.setLineDash([]);
     }
   }
-  $('traceScale').textContent='Activity '+(percent?'%':'0–1')+' (left) · buffers '+(memGiB?'GiB':'MiB')+' (right) · last '+span/1000+' s';
+  $('traceScale').textContent='Activity above · app tensor buffers below · last '+span/1000+' s';
+  const last=samples.at(-1);
+  $('localChartValues').textContent=last?
+    'CPU worker activity '+number(last.cpu*100,0)+'% · GPU command activity '+number(last.gpu*100,0)+
+    '% · App tensor buffers '+number(last.mem,1)+' MiB':'Waiting for chart samples.';
   canvas._plot={left,right,top,bottom,span,end,samples};
 }
 $('trace').addEventListener('pointermove',event=>{
   const canvas=$('trace');
-  if(canvas._workloadPlot){
-    const p=canvas._workloadPlot,bounds=canvas.getBoundingClientRect(),xPos=event.clientX-bounds.left;
-    if(xPos<p.left||xPos>p.right){$('traceTooltip').hidden=true;return;}
-    const row=p.rows.reduce((best,candidate)=>Math.abs(p.x(candidate.context)-xPos)<Math.abs(p.x(best.context)-xPos)?candidate:best);
-    const interval=(values,unit)=>values[1]==null?'unavailable':number(values[1],unit==='GiB'?2:1)+' '+unit+' ('+number(values[0],unit==='GiB'?2:1)+'–'+number(values[2],unit==='GiB'?2:1)+')';
-    $('traceTooltip').textContent=row.context.toLocaleString()+' tokens · memory '+interval(row.memory,'GiB')+' · prompt '+interval(row.prompt,'tok/s')+' · decode '+interval(row.decode,'tok/s')+
-      ' · full '+number(row.full*100,0)+'% · partial '+number(row.partial*100,0)+'%';
-    $('traceTooltip').style.left=Math.min(xPos+12,bounds.width-300)+'px';$('traceTooltip').style.top='34px';$('traceTooltip').hidden=false;return;
-  }
   const p=canvas._plot;if(!p?.samples.length)return;
   const bounds=canvas.getBoundingClientRect(),x=event.clientX-bounds.left;
   if(x<p.left||x>p.right){$('traceTooltip').hidden=true;return;}
@@ -199,14 +272,34 @@ $('trace').addEventListener('pointermove',event=>{
   const memory=$('memoryUnit').value==='GiB'?number(point.mem/1024,3)+' GiB':number(point.mem,1)+' MiB';
   const activity=value=>value===null?'unavailable':number(value*100,0)+'%';
   $('traceTooltip').textContent='CPU '+activity(point.cpu)+' · GPU '+activity(point.gpu)+' · memory '+memory;
-  $('traceTooltip').style.left=Math.min(x+12,bounds.width-260)+'px';$('traceTooltip').style.top='26px';$('traceTooltip').hidden=false;
+  $('traceTooltip').style.left=Math.max(0,Math.min(x+12,bounds.width-260))+'px';$('traceTooltip').style.top='26px';$('traceTooltip').hidden=false;
 });
 $('trace').addEventListener('pointerleave',()=>$('traceTooltip').hidden=true);
 for(const id of ['traceWindow','traceUnit','memoryUnit'])$(id).addEventListener('change',drawTrace);
 $('traceSettings').addEventListener('click',()=>$('traceSettingsDialog').showModal());
 $('traceLegend').addEventListener('click',event=>{const button=event.target.closest('[data-series]');if(!button)return;const key=button.dataset.series;visibleSeries[key]=!visibleSeries[key];button.setAttribute('aria-pressed',String(visibleSeries[key]));drawTrace();});
-$('pause').addEventListener('click',()=>{graphPaused=!graphPaused;$('pause').textContent=graphPaused?'Resume graph':'Pause graph';drawTrace();});
-$('resetGraph').addEventListener('click',()=>{tracking.points=[];tracking.peak=0;graphResetAt=performance.now();drawTrace();});
+$('pause').addEventListener('click',()=>{
+  graphPaused=!graphPaused;
+  frozenTrace=graphPaused?{time:tracking.points.at(-1)?.time??performance.now(),points:tracking.points.slice()}:null;
+  $('pause').textContent=graphPaused?'Resume view':'Freeze view';
+  $('pause').setAttribute('aria-pressed',String(graphPaused));
+  drawTrace();
+});
+function clearLocalTrace() {
+  tracking.points=[];tracking.peak=0;graphResetAt=performance.now();
+  graphPaused=false;frozenTrace=null;
+  $('pause').textContent='Freeze view';
+  $('pause').setAttribute('aria-pressed','false');
+}
+$('resetGraph').addEventListener('click',()=>{clearLocalTrace();drawTrace();});
+$('simulationView').addEventListener('change',()=>{
+  if(simulationResult){renderWorkloadChart();renderSimulationData(simulationResult);}
+});
+$('replaySimulation').addEventListener('click',replaySimulation);
+$('chartBuild').addEventListener('change',()=>{
+  refreshDiagnostics();
+  if(simulationResult) $('stage').textContent='Chart build changed. Run a simulation to refresh the context chart.';
+});
 let lastFrame=0;
 function animateTrace(now){
   if(current && !graphPaused && now-lastFrame>=33){drawTrace();lastFrame=now;}
@@ -295,8 +388,8 @@ async function detect() {
   detected.adapter = fallbackAdapter ? null : adapter || null;
   const cpuLabel = {x86:'x86' + (hint?.bitness === '64' || /x86_64|Win64|WOW64/.test(ua) ? '-64' : ''),arm:'ARM',other:raw}[detected.arch] || 'Architecture unavailable';
   detected.cpuLabel = cpuLabel + (detected.arch ? ' (' + detected.archConfidence + ')' : '') + ' · ' + logical + ' browser threads';
-  detected.gpuLabel = (renderer || (adapter ? 'Adapter identity hidden' : 'Adapter unavailable')) +
-    (detected.adapter ? ' · WebGPU' : fallbackAdapter ? ' · software adapter skipped' : ' · WebGPU unavailable');
+  detected.gpuLabel = gpuMatch.model || renderer.match(/Apple M\d+(?:\s+(?:Pro|Max|Ultra))?/i)?.[0] ||
+    (renderer&&!fallbackAdapter?'GPU detected':adapter?'Adapter identity hidden':'GPU identity unavailable');
   if(!current){
     $('run').disabled = false;
     $('state').textContent = 'Ready';
@@ -567,11 +660,12 @@ async function gpuStage(kind, run, device) {
 
 const benchmarkDuration = 30000;
 function simulationWorkerMain(factory, calibration) {
-  let engine;
+  let engine, sweep;
   const workerEngine=factory(calibration);
   self.onmessage=({data})=>{
     try {
-      if(data.workload){self.postMessage({workload:workerEngine.simulateWorkload(data.workload)});}
+      if(data.workload){sweep=workerEngine.workloadSampler(data.workload);self.postMessage({ready:true});}
+      else if(data.sweep){self.postMessage(sweep.step(data.size));}
       else if(data.input){engine=workerEngine.create(data.input);self.postMessage({ready:true});}
       else self.postMessage(engine.step(data.size));
     } catch(error) {self.postMessage({type:'error',message:error.message});}
@@ -599,86 +693,99 @@ function renderSimulationConditions(result) {
     values.append(row);
   }
 }
+function simulationScenario(hardware=selectedHardware) {
+  const {tokens,sequences,overhead}=nativeProfile();
+  return {hardware,config:{tokens,sequences,overhead},calibration:simulationCalibration.version};
+}
+function simulationModel(entry, config) {
+  const m=NativeMemory.demand(entry,config.tokens,config.sequences,config.overhead);
+  const [layers,heads,dim,full=layers,window=0,,fullWidth=heads*dim]=entry[6];
+  return {weights:m.weights,workingWeights:m.workingWeights,active:m.activeWeights,
+    quant:m.quant,moe:m.moe,layout:entry[6],layers,hiddenWidth:fullWidth,kv:m.kv,
+    attentionGFlops:4*(fullWidth*full*config.tokens+heads*dim*(layers-full)*Math.min(config.tokens,window))/1e9};
+}
 async function simulateBenchmark(run, hardware) {
   const seedField=$('simulationSeed');
   if(!seedField.validity.valid) throw new Error('Enter a replay seed between 0 and 4294967295.');
   const seed=seedField.value===''?crypto.getRandomValues(new Uint32Array(1))[0]:Number(seedField.value);
-  const {tokens,sequences,overhead}=nativeProfile();
-  const query=$('query').value.trim().toLowerCase();
-  const traceIndex=Math.max(0,catalog.findIndex(entry=>entry[0].toLowerCase().includes(query)));
-  const entry=catalog[traceIndex];
-  const m=NativeMemory.demand(entry,tokens,sequences,overhead);
-  const [layers,heads,dim,full=layers,window=0,fixed=0,fullWidth=heads*dim]=entry[6];
-  const workloadModel={weights:m.weights,workingWeights:m.workingWeights,active:m.activeWeights,
-    quant:m.quant,moe:m.moe,layout:entry[6],layers,hiddenWidth:fullWidth,
-    attentionGFlops:4*fullWidth*(full*tokens+(layers-full)*Math.min(tokens,window))/1e9};
-  const input={hardware,config:{tokens,overhead,sequences,target:profile().target},seed};
-  const contexts=[512,1024,2048,4096,8192,16384,32768,65536].filter(context=>context<=Math.max(32768,tokens*16));
+  const scenario=simulationScenario(hardware), {config}=scenario;
+  const build=$('chartBuild').value;
+  const models=catalog.map(entry=>simulationModel(entry,config));
+  const chartIndex=catalog.findIndex(entry=>entry[1]===build);
+  const input={hardware,config,models,seed};
+  const contexts=[512,1024,2048,4096,8192,16384,32768,65536];
+  const workloadInput={hardware,config,model:models[chartIndex],contexts,seed};
   $('simulationRunSeed').textContent='Last run seed '+seed+' · model v'+simulationCalibration.version;
-  const started=performance.now();
-  let worker, url, fallback, result;
-  const batchSize=8;
+  let worker, url;
+  async function calculate(send) {
+    $('stage').textContent='Calculating fit for '+catalog.length+' catalog builds…';
+    await send({input});
+    let rows;
+    do {rows=await send({size:48});} while(!rows.done);
+    $('stage').textContent='Calculating the context sweep…';
+    await send({workload:workloadInput});
+    let chart;
+    do {chart=await send({sweep:true,size:64});} while(!chart.contexts);
+    return {...chart,contexts:chart.contexts.map(row=>({...row,...normalizePrediction(row)})),
+      build,scenarioKey:JSON.stringify(scenario),n:rows.n,
+      predictions:new Map(catalog.map((entry,index)=>[entry[1],rows.rows[index]]))};
+  }
+  async function calculateLocally() {
+    let deviceSampler, sweepSampler;
+    return calculate(async data=>{
+      await new Promise(resolve=>setTimeout(resolve,0));
+      active(run);
+      if(data.input) deviceSampler=simulationEngine.create(data.input);
+      else if(data.workload) sweepSampler=simulationEngine.workloadSampler(data.workload);
+      else return (data.sweep?sweepSampler:deviceSampler).step(data.size);
+    });
+  }
   try {
+    let result;
     if(typeof Worker==='function'){
       try {
         const script='('+simulationWorkerMain.toString()+')('+createSimulationEngine.toString()+','+JSON.stringify(simulationCalibration)+');';
         url=URL.createObjectURL(new Blob([script],{type:'text/javascript'}));
         worker=new Worker(url);
-        await workerMessage(worker,run,()=>worker.postMessage({input}));
+        result=await calculate(data=>workerMessage(worker,run,()=>worker.postMessage(data)));
       } catch {
         worker?.terminate();
         worker=null;
         active(run);
       }
     }
-    const workloadInput={hardware,config:input.config,model:workloadModel,contexts,seed};
-    if(worker){
-      try {result=(await workerMessage(worker,run,()=>worker.postMessage({workload:workloadInput}))).workload;}
-      catch {worker.terminate();worker=null;}
-    }
-    if(!worker) result=simulationEngine.simulateWorkload(workloadInput);
+    result??=await calculateLocally();
     active(run);
     simulationResult=result;
-    renderWorkloadChart();
     renderSimulationConditions(result);
-    $('progress').max=10000;
-    $('state').textContent='Running simulation';
-    const simulationStarted=performance.now();
-    while(performance.now()-simulationStarted<10000){
-      active(run);
-      simulationResult.liveIndex=Math.min(result.timeline.length-1,
-        Math.floor((performance.now()-simulationStarted)/10000*result.timeline.length));
-      applySimulatedSample(result.timeline[simulationResult.liveIndex]);
-      renderWorkloadChart();
-      $('progress').value=performance.now()-simulationStarted;
-      $('stage').textContent='Stochastic draw '+(simulationResult.liveIndex+1)+' of '+result.timeline.length+
-        ' · context profiles '+result.contexts.length;
-      await new Promise(resolve=>setTimeout(resolve,200));
-    }
-    active(run);
-    assessed=true;
-    simulationResult.liveIndex=result.timeline.length-1;
-    applySimulatedSample(result.timeline.at(-1));
-    renderWorkloadChart();
-    $('progress').value=10000;
+    $('progress').value=$('progress').max;
     $('state').textContent='Simulation complete';
-    $('stage').textContent=result.samples+' stochastic draws · '+catalog[traceIndex][0]+' · context profiles '+result.contexts.length;
+    $('stage').textContent=result.build===$('chartBuild').value?rowsStatus(result):
+      'Catalog estimates ready. Run again to chart the newly selected build.';
   } finally {
     worker?.terminate();
     if(url) URL.revokeObjectURL(url);
   }
+}
+function rowsStatus(result) {
+  return number(result.n,0)+' draws per build · '+number(result.samples,0)+' draws per chart context';
 }
 
 async function runBenchmark() {
   if (current) return;
   const run = new AbortController();
   current = run;
-  simulationResult = null;
-  renderSimulationConditions(null);
-  assessed = false;
-  measured.cpu = {};
-  measured.gpu = {};
-  tracking.points = [];
+  const simulatedHardware=selectedHardware;
+  run.simulated=!!simulatedHardware;
+  if(simulatedHardware){
+    simulationResult=null;
+    renderSimulationConditions(null);
+  } else {
+    assessed=false;
+    measured.cpu={};
+    measured.gpu={};
+    clearLocalTrace();
+  }
   graphResetAt=performance.now();
   tracking.peak = 0;
   tracking.cursor = tracking.interval = performance.now();
@@ -688,18 +795,18 @@ async function runBenchmark() {
   renderResults();
   $('progress').value = 0;
   $('progress').max = detected.adapter ? 8 : 4;
+  if(simulatedHardware) $('progress').removeAttribute('value');
   $('run').disabled = true;
   $('stop').disabled = false;
   $('state').textContent = 'Running';
-  sample();
-  const simulatedHardware=selectedHardware;
+  refreshDiagnostics();
+  if(!simulatedHardware) sample();
   const ticker = simulatedHardware?null:setInterval(()=>{if(!run.hardwareChanged) sample();},200);
   const issues = new Set();
   const startedAt=performance.now();
   let device, workerUrl, pressureObserver;
   try {
     if(simulatedHardware){
-      $('pressure').textContent='CPU pressure · unavailable in simulation';
       await simulateBenchmark(run,simulatedHardware);
       return;
     }
@@ -801,6 +908,10 @@ async function runBenchmark() {
     $('stage').textContent = issues.size ? [...issues].join(' · ') :
       'Finished · ' + (measured.gpu.decode ? 'CPU and WebGPU samples collected.' : 'CPU samples collected.');
     assessed = hasScore;
+    if(hasScore){
+      localMeasuredAt=new Date();
+      localSnapshot={cpu:{...measured.cpu},gpu:{...measured.gpu}};
+    }
   } catch (error) {
     if(!run.hardwareChanged){
       const stopped = run.signal.aborted;
@@ -819,46 +930,54 @@ async function runBenchmark() {
     if ($('pressure').textContent.includes('waiting for browser')) $('pressure').textContent = 'CPU pressure · no browser samples';
     current = null;
     $('run').disabled = false;
-    if(run.hardwareChanged) resetBenchmarkForHardware();
-    else {
-      setPhase('cpu',false); setPhase('gpu',false);
-      setBytes(0); sample();
-      updateMetrics();
-      $('stop').disabled = true;
-      renderResults();
+    if(run.hardwareChanged) $('state').textContent='Ready';
+    if(!simulatedHardware){
+      if(!assessed&&localSnapshot){
+        Object.assign(measured,localSnapshot);
+        assessed=true;
+      }
+      setPhase('cpu',false);setPhase('gpu',false);setBytes(0);
+      if(!selectedHardware&&!run.hardwareChanged) sample();
     }
+    $('stop').disabled=true;
+    updateMetrics();
+    refreshDiagnostics();
+    renderResults();
   }
 }
-function resetBenchmarkForHardware() {
+function resetBenchmarkForHardware(message) {
   if(current){
     current.hardwareChanged=true;
     current.abort();
   }
-  measured.cpu = {};
-  measured.gpu = {};
-  assessed = false;
   simulationResult = null;
   renderSimulationConditions(null);
-  tracking.points = [];
-  tracking.peak = 0;
-  tracking.bytes = 0;
-  tracking.cpuTime = tracking.gpuTime = 0;
-  tracking.cpu=tracking.gpu=false;
-  graphPaused=false;
-  $('pause').textContent='Pause graph';
-  tracking.cursor = tracking.interval = performance.now();
-  graphResetAt = performance.now();
-  updateMetrics();
   $('traceTooltip').hidden=true;
   $('progress').value=0;
   $('progress').max=1;
   $('stop').disabled=true;
-  $('pressure').textContent='CPU pressure · waiting for a run';
-  $('alloc').textContent=selectedHardware?'Simulated buffer use will appear during the run.':'Tensor buffers and JavaScript heap will appear during the run.';
   $('state').textContent=current?'Resetting':'Ready';
-  $('stage').textContent=selectedHardware?'Ready to simulate the selected hardware.':'Ready to measure the local browser.';
+  $('stage').textContent=message||(selectedHardware?'Run a simulation for modeled speed and fit.':
+    localMeasuredAt?'Local microbenchmark results are available.':'Run a local benchmark to collect speed evidence.');
   if(!current) $('run').disabled=false;
   renderResults();
+  refreshDiagnostics();
+}
+function refreshDiagnostics() {
+  const simulation=!!selectedHardware;
+  const running=!!current&&!current.signal.aborted&&current.simulated===simulation;
+  const chart=simulation&&simulationResult?.build===$('chartBuild').value;
+  $('stop').hidden=!running;
+  $('progress').hidden=!running;
+  $('localDiagnostics').hidden=simulation||!(running||localMeasuredAt||tracking.points.length);
+  $('simulationDiagnostics').hidden=!chart;
+  $('simulationOptions').hidden=!simulation;
+  if(chart){
+    const entry=catalog.find(entry=>entry[1]===simulationResult.build);
+    $('simulationEvidence').textContent=entry[0]+' · '+entry[2]+' · seed '+simulationResult.seed+' · '+
+      (simulationResult.calibrationLevel?'Apple Metal calibration transferred to this workload.':'Specification-based priors for this device.');
+    renderSimulationData(simulationResult);
+  }
   drawTrace();
 }
 function capacity(id) {
@@ -886,6 +1005,7 @@ function setSelectedHardware(hardware) {
     };
   }
   selectedHardware=hardware;
+  try{localStorage.setItem('inferbench.hardware.mode',hardware?'selected':'local');}catch{}
   for(const id of Object.keys(memorySources)) delete memorySources[id];
   if(hardware){
     $('arch').value=hardware.arch||'unknown';
@@ -919,6 +1039,9 @@ function updateInputs() {
   $('deviceInfo').textContent=deviceName;
   $('cpuInfo').textContent=selectedHardware?.cpu||detected.cpuLabel||'Unknown';
   $('gpuInfo').textContent=selectedHardware?.gpu||detected.gpuLabel||'Unknown';
+  $('rendererDetails').hidden=!!selectedHardware||!detected.renderer;
+  $('rawRenderer').textContent=detected.renderer+(detected.adapter?' · WebGPU available':
+    ' · WebGPU unavailable here. CPU benchmark available.');
   $('hardwareBandwidthRow').hidden=!selectedHardware;
   if(selectedHardware){
     const {mode,cpuBandwidth,gpuBandwidth}=selectedHardware;
@@ -926,27 +1049,32 @@ function updateInputs() {
     $('hardwareBandwidth').textContent=mode==='unified'?'Shared '+bandwidth(gpuBandwidth||cpuBandwidth)
       :'CPU '+bandwidth(cpuBandwidth)+' · GPU '+bandwidth(gpuBandwidth);
   }
-  $('telemetry-title').textContent='Live Benchmark – '+deviceName;
-  $('telemetrySource').textContent=selectedHardware?'Catalog-based simulation':'Measured on this browser tab';
-  $('telemetryNote').textContent=selectedHardware
-    ?'The trace samples modeled CPU/GPU activity and memory demand. Model speeds show the central 90% prediction interval for successful, estimable placements.'
-    :'The timeline shows browser workload activity and the app’s own allocations.';
-  $('simulationOptions').hidden=!selectedHardware;
-  const leftAxis=$('traceUnit'),rightAxis=$('memoryUnit');
-  const axisOptions=selectedHardware
-    ? {left:[['memory','Memory / headroom (GiB)']],right:[['throughput','Prompt / decode (tok/s)']]}
-    : {left:[['percent','Activity %'],['fraction','Activity 0–1']],right:[['MiB','MiB'],['GiB','GiB']]};
-  const preserve=(select,options)=>{const value=select.value;select.replaceChildren(...options.map(([key,label])=>new Option(label,key)));select.value=options.some(([key])=>key===value)?value:options[0][0];};
-  preserve(leftAxis,axisOptions.left);preserve(rightAxis,axisOptions.right);
-  $('traceUnitLabel').firstChild.textContent=selectedHardware?'Memory axis':'Left axis';
-  $('memoryUnitLabel').firstChild.textContent=selectedHardware?'Throughput axis':'Right axis';
+  $('telemetry-title').textContent=(selectedHardware?'Inference simulation · ':'Local benchmark · ')+deviceName;
+  $('telemetrySource').textContent=selectedHardware?'Catalog-based simulation':
+    detected.adapter?'Measured on this browser tab':
+      detected.cpuLabel?'WebGPU unavailable here. CPU benchmark available.':'Browser microbenchmarks';
   $('benchmarkEstimateHeading').textContent=selectedHardware?'Simulated Est.':'Computed Est.';
-  $('speedHeading').textContent=selectedHardware?'Simulated speed estimate':'Browser-derived speed estimate';
-  $('run').textContent=selectedHardware?'Run simulation':'Run benchmark';
-  $('ramInfo').textContent = ram?gib(ram):selectedHardware?.aggregateRam?gib(selectedHardware.aggregateRam)+' rack total':'Unknown';
-  $('ramSource').textContent = memorySources.ram || (autoRam ? 'Browser RAM hint' : ram ? 'Manually entered' : 'Unknown');
-  $('vramSource').textContent = mode==='cpu'?'No GPU selected':disabled ? 'Uses system RAM' : memorySources.vram || 'Unknown';
-  for (const id of ['freeVram','availableRam','nativeLimit']) $(id+'Source').textContent = memorySources[id] || ($(id).value!=='' ? 'Manually entered' : 'Optional; unknown');
+  $('run').textContent=selectedHardware?'Run simulation':'Run local benchmark';
+  const capacityText=value=>number(value*GiB/1e9,2)+' GB nominal ('+gib(value)+')';
+  $('ramInfo').textContent=ram?(selectedHardware?capacityText(ram)+' · '+selectedHardware.ramSource:gib(ram)):
+    selectedHardware?.aggregateRam?capacityText(selectedHardware.aggregateRam)+' rack total':'Unknown';
+  $('gpuInfo').textContent+=selectedHardware?.vram?' · '+capacityText(selectedHardware.vram)+' · '+selectedHardware.vramSource:'';
+  const sourceLabel=id=>{
+    if($(id).value==='')return '';
+    const source=memorySources[id]||'';
+    if(source.startsWith('Imported'))return 'Imported snapshot · '+source;
+    if(editedCapacity.has(id)&&$(id).value!=='')return 'Manual';
+    if(source.includes('GPU model'))return 'Catalog spec · GPU model';
+    return source;
+  };
+  $('ramSource').textContent=sourceLabel('ram')||(autoRam?'Browser hint':ram?'Manual':'Unknown');
+  $('vramSource').textContent=sourceLabel('vram')||'Unknown';
+  for(const id of ['ram','vram','arch','topology']) $(id).closest('label').hidden=!!selectedHardware||(id==='vram'&&disabled);
+  for(const id of ['freeVram','availableRam','nativeLimit','gpuCandidates','report','reportGpu'])
+    $(id).closest('label').hidden=!!selectedHardware||(['freeVram','gpuCandidates','report','reportGpu'].includes(id)&&disabled)||
+      (id==='nativeLimit'&&!['unified','integrated'].includes(mode));
+  for (const id of ['freeVram','availableRam','nativeLimit'])
+    $(id+'Source').textContent=sourceLabel(id)||($(id).value!==''?'Manual':'Optional; unknown');
   for (const id of ['ram','vram','freeVram','availableRam','nativeLimit']) {
     const source=$(id+'Source').textContent;
     $(id).placeholder=source==='Unknown'||source==='Optional; unknown'?(selectedHardware?'Unknown':'Input estimate'):'';
@@ -955,7 +1083,14 @@ function updateInputs() {
   $('nativeLimit').disabled = !['unified','integrated'].includes(mode);
   const b = nativeProfile().budgets;
   $('budgetNote').textContent = b.label + ' · GPU budget ' + (b.gpu===null?'Unknown':gib(b.gpu)) + ' · CPU budget ' + (b.host===null?'Unknown':gib(b.host)) + (optionalCapacity('availableRam')===null?' (estimated: RAM minus 20%, at least 2 GiB)':' (available RAM, bounded by installed RAM)');
-  $('memHint').textContent = 'Native memory estimates; no browser allocation probes. FP16 KV. Runner-specific allocations remain estimates.';
+  const confirmRam=!selectedHardware&&(!ram||autoRam);
+  const confirmVram=!selectedHardware&&!disabled&&b.gpu===null;
+  $('confirmRam').hidden=!confirmRam;
+  $('confirmVram').hidden=!confirmVram;
+  $('memoryActions').hidden=!(confirmRam||confirmVram);
+  $('memHint').textContent=confirmRam&&confirmVram?'Confirm installed RAM and VRAM to estimate fit.':
+    confirmRam?'Confirm installed RAM to improve the fit estimate.':confirmVram?'Confirm VRAM to estimate GPU fit.':
+    'Memory estimates use FP16 KV cache and runner overhead.';
   const architecture = selectedHardware?selectedHardware.arch:$('arch').value === 'auto' ? detected.arch : $('arch').value;
   const identity = selectedHardware?selectedHardware.identity:detected.runtimeIdentity || '';
   let runtime = architecture === 'arm' ? 'ARM64 CPU runtime' : architecture === 'x86' ? 'x86 CPU runtime' : 'CPU runtime';
@@ -967,6 +1102,8 @@ function updateInputs() {
     ? '. Capacity and simulation use one GPU and its host node where applicable.'
     : '. Browser benchmark uses up to ' + workerCount + ' CPU workers' + (detected.adapter ? ' and the listed WebGPU adapter.' : '.'));
   renderResults();
+  updateMetrics();
+  refreshDiagnostics();
 }
 function profile() { return {tokens:Number($('context').value),target:Number($('target').value)}; }
 function modelDemand(entry, tokens) { return NativeMemory.demand(entry,tokens,Number($('sequences').value)||1,Number($('overhead').value)||0); }
@@ -993,40 +1130,59 @@ function splitSpeed(cpu, gpu, gpuFraction) {
   const hostFraction = 1-gpuFraction;
   return cpu.map((value,index) => (index === 0 ? .78 : .90) / (hostFraction/value + gpuFraction/gpu[index]));
 }
-function estimate(entry, p, index) {
+function targetComparison(rate, target) {
+  return (rate[0]>=target?'Likely meets':rate[1]<target?'Below':'May meet')+' '+target+' tok/s target';
+}
+function normalizePrediction(row) {
+  if(!row)return null;
+  const probability=value=>Number.isFinite(value)&&value>=0&&value<=1?value:null;
+  const interval=(values,convert,length)=>Array.isArray(values)&&values.length===length&&
+    values.every((value,index)=>convert(value)!==null&&(index===0||value>=values[index-1]))?values:null;
+  const positive=value=>Number.isFinite(value)&&value>0?value:null;
+  const full=probability(row.full),partial=probability(row.split??row.partial);
+  const unknown=probability(row.unknown),fail=probability(row.fail);
+  const evidence={};
+  for(const key of ['fullCI','splitCI','fitCI','fitOrUnknownCI']) evidence[key]=interval(row[key],probability,2);
+  return {full,partial,unknown,fail,...evidence,rates:interval(row.rates??row.decode,positive,3),
+    prompts:interval(row.prompts??row.prompt,positive,3),speedSamples:row.speedSamples,
+    outcome:Object.values(evidence).every(Boolean)?simulationEngine.classify(evidence):2};
+}
+const estimateLabel=index=>index===4&&selectedHardware?'Not simulated':benchmarkNames[index];
+function estimate(entry, p) {
   const n=nativeProfile(), r=NativeMemory.assess(entry,n), m=r.m;
   const verdict=r.kind==='full'?3:r.kind==='split'||r.maxContext>0?1:r.kind==='unknown'?2:0;
-  const reason=r.kind==='unknown'?'The GPU or host capacity needed to determine fit is unavailable.'
+  let reason=r.kind==='unknown'?'The GPU or host capacity needed to determine fit is unavailable.'
     :r.kind==='full'?'Estimated full GPU allocation fits. Native runner support and actual allocations unverified.'
     :r.kind==='split'?'Estimated layer offload: GPU '+gib(r.gpu)+'; CPU '+gib(r.host)+'. '+r.layers+' layers on GPU; all KV on GPU; host staging 0.5 GiB.'+(r.sharedTotal?' Shared pool total '+gib(r.sharedTotal)+' (counted once).':'')
     :'Selected workload exceeds the checked placement budgets.';
+  if(r.maxContext) reason+=' Largest justified context within the selected window is '+number(r.maxContext,0)+' tokens per sequence.';
   if(selectedHardware){
-    const prediction=assessed?simulationResult?.contexts.find(row=>row.context===p.tokens)||
-      simulationResult?.contexts.reduce((best,row)=>Math.abs(row.context-p.tokens)<Math.abs(best.context-p.tokens)?row:best,
-        simulationResult.contexts[0]):null;
-    const percent=value=>number(value*100,0)+'%';
-    const rate=prediction?.decode[1]!=null?[prediction.decode[0],prediction.decode[2]]:null;
-    const prompt=prediction?.prompt[1]!=null
-      ?'Estimated prompt processing '+formatSpeed([prediction.prompt[0],prediction.prompt[2]])+
+    const prediction=normalizePrediction(p.predictions?.get(entry[1]));
+    const percent=value=>value===null?'Unknown':number(value*100,0)+'%';
+    const rate=prediction?.rates?[prediction.rates[0],prediction.rates[2]]:null;
+    const prompt=prediction?.prompts
+      ?'Estimated prompt processing '+formatSpeed([prediction.prompts[0],prediction.prompts[2]])+
         ' (90% prediction interval, conditional on successful placements).':'';
     return {...m,verdict,reason,rate,prompt,
-      speedNote:rate?'Median '+number(prediction.decode[1])+' tok/s · 90% prediction interval':prediction?'Throughput unavailable':'',
-      benchmarkVerdict:prediction?(prediction.success>=.9?3:prediction.success>=.5&&prediction.partial>=.5?1:prediction.success<=.1?0:2):4,
-      fitNote:prediction?percent(prediction.full)+' full · '+percent(prediction.split)+' partial'+
-        (prediction.success<1?' · '+percent(1-prediction.success)+' unresolved':''):'',
-      fitDetails:prediction?'Full GPU fit '+percent(prediction.full)+' (95% sampling interval '+
-        prediction.fullCI.map(percent).join('–')+'). Full or partial GPU fit '+percent(prediction.success)+
-        ' (95% sampling interval '+prediction.successCI.map(percent).join('–')+'). '+
-        simulationResult.samples+' stochastic draws contributed to this context.':''};
+      speedNote:rate?'Conditional 90% interval · '+targetComparison(rate,p.target):prediction?'Throughput unavailable':'',
+      speedRank:prediction?.rates?.[1],
+      benchmarkVerdict:prediction?.outcome??4,
+      fitNote:prediction?percent(prediction.full)+' full · '+percent(prediction.partial)+' partial'+
+        (prediction.unknown>0?' · '+percent(prediction.unknown)+' unresolved':''):'',
+      fitDetails:prediction?'Full GPU '+percent(prediction.full)+' · partial '+percent(prediction.partial)+
+        ' · insufficient memory '+percent(prediction.fail)+' · unknown '+percent(prediction.unknown)+
+        (prediction.fitCI?' · 95% sampling interval for either placement '+prediction.fitCI.map(percent).join('–'):'')+
+        '. Estimated decode speed is conditional on successful placements with estimable speed. '+
+        prediction.speedSamples+' of '+simulationResult.n+' draws contributed speed estimates.':''};
   }
   const cpu=assessed?speed('cpu',m):null, gpu=assessed?speed('gpu',m):null;
   const split=r.kind==='split'&&splitSpeed(cpu,gpu,r.layers/entry[6][0]);
   const rate=split||gpu||cpu;
   const benchmarkVerdict=!assessed?4:r.kind==='exceeds'?0:r.kind==='full'&&gpu?3:split?1:2;
   const speedNote=rate
-    ?(split?'CPU/GPU split':gpu?'GPU':'CPU')+' · '+(rate[0]>=p.target?'Likely meets':rate[1]<p.target?'Below':'May meet')+' '+p.target+' tok/s target'
+    ?(split?'CPU/GPU split':gpu?'GPU':'CPU')+' · '+targetComparison(rate,p.target)
     :assessed?'Decode evidence unavailable':'';
-  return {...m,verdict,benchmarkVerdict,reason:reason+(r.maxContext?' Largest justified context ≤ selected: '+r.maxContext+' tokens per sequence.':''),rate,speedNote};
+  return {...m,verdict,benchmarkVerdict,reason,rate,speedNote,speedRank:rate?(rate[0]+rate[1])/2:null};
 }
 
 function badge(index, count) {
@@ -1038,13 +1194,15 @@ function badge(index, count) {
 function emptyRow(text) {
   const row = document.createElement('tr');
   const cell = row.insertCell();
-  cell.colSpan = 9;
+  cell.colSpan = 5;
   cell.className = 'empty';
   cell.textContent = text;
   return row;
 }
-function cell(row, title, secondary) {
+function cell(row, title, secondary, label) {
   const column = row.insertCell();
+  column.setAttribute('role','cell');
+  if(label) column.dataset.label=label;
   if (title instanceof Node) column.append(title); else column.textContent = title;
   if (secondary) {
     const small = document.createElement('small');
@@ -1063,53 +1221,75 @@ function renderResults() {
   rows.replaceChildren();
   summary.replaceChildren();
   const p = profile();
-  const ranked = catalog.map((entry,index) => ({entry,result:estimate(entry,p,index)})).sort((a,b) =>
-    b.result.verdict-a.result.verdict || a.result.workset-b.result.workset);
+  if(simulationResult&&simulationResult.scenarioKey===JSON.stringify(simulationScenario())) p.predictions=simulationResult.predictions;
+  const query = $('query').value.trim().toLowerCase();
+  const ranked = catalog.filter(entry=>entry.slice(0,3).join(' ').toLowerCase().includes(query))
+    .map(entry=>({entry,result:estimate(entry,p)}));
+  const sort=$('resultSort').value;
+  ranked.sort(({result:a},{result:b})=>{
+    if(sort==='speed'){
+      if(a.speedRank==null) return b.speedRank==null?a.workset-b.workset:1;
+      if(b.speedRank==null) return -1;
+      return b.speedRank-a.speedRank;
+    }
+    return sort==='size'?a.workset-b.workset:b.verdict-a.verdict||a.workset-b.workset;
+  });
   const fragment = document.createDocumentFragment();
   let count = 0;
-  const filter = $('filter').value, query = $('query').value.trim().toLowerCase();
-  for (let i=names.length-1;i>=0;i--) summary.append(badge(i,ranked.filter(row => row.result.verdict===i).length));
+  const filter = $('filter').value;
+  for(let i=names.length-1;i>=0;i--){
+    const button=document.createElement('button');button.type='button';button.className='summary-filter';
+    button.setAttribute('aria-pressed',String(filter===String(i)));
+    button.append(badge(i,ranked.filter(row=>row.result.verdict===i).length));
+    button.onclick=()=>{
+      $('filter').value=filter===String(i)?'':String(i);
+      renderResults();
+      $('summary').children[names.length-1-i]?.focus();
+    };
+    summary.append(button);
+  }
   for (const {entry,result} of ranked) {
     const [name,tag,quant] = entry;
-    if ((filter !== '' && result.verdict !== Number(filter)) || ![name,tag,quant].join(' ').toLowerCase().includes(query)) continue;
+    if(filter!==''&&result.verdict!==Number(filter))continue;
     const row = document.createElement('tr');
-    const link = document.createElement('a');
-    link.textContent = name;
-    link.href = 'https://ollama.com/library/' + tag;
-    link.target = '_blank';
-    link.rel = 'noreferrer';
-    cell(row,link,quant + (result.moe ? ' · MoE' : ''));
-    cell(row,gib(result.weights));
-    cell(row,gib(result.kv));
-    cell(row,gib(result.overhead),'Base + 8% weights');
-    cell(row,gib(result.workset));
-    cell(row,formatSpeed(result.rate),result.speedNote);
-    cell(row,badge(result.verdict));
-    cell(row,benchmarkNames[result.benchmarkVerdict],result.fitNote);
-    const details=document.createElement('button');details.className='button';details.type='button';details.textContent='View details';details.addEventListener('click',()=>showModelDetails(entry,result));cell(row,details);
+    row.dataset.build=tag;
+    row.setAttribute('role','row');
+    const details=document.createElement('button');details.className='model-details';details.type='button';
+    details.textContent=name;details.setAttribute('aria-label','Details for '+name+' '+quant+' ('+tag+')');
+    details.addEventListener('click',()=>showModelDetails(entry,result));
+    cell(row,details,quant + (result.moe ? ' · MoE' : ''));
+    cell(row,gib(result.workset),null,'Working set');
+    cell(row,badge(result.verdict),null,'Theoretical Est.');
+    cell(row,estimateLabel(result.benchmarkVerdict),result.fitNote,$('benchmarkEstimateHeading').textContent);
+    cell(row,formatSpeed(result.rate),result.speedNote,'Est. decode speed');
     fragment.append(row);
     count++;
   }
   rows.append(count ? fragment : emptyRow('No model builds match these filters.'));
-  $('resultsNote').textContent = count + ' of ' + catalog.length + ' builds · ' + number(p.tokens,0) + ' token context · ' + p.target + ' tok/s target · '+nativeProfile().sequences+' sequences · native fit is estimated';
+  $('resultsNote').textContent=count+' of '+catalog.length+' builds · '+number(p.tokens,0)+' tokens · '+
+    nativeProfile().sequences+' sequences. '+(p.predictions||(!selectedHardware&&assessed)?'':'Run the benchmark for speed evidence.');
 }
 fillCapacity('ram',knownRam);
+$('confirmRam').onclick=()=>$('ram').focus();
+$('confirmVram').onclick=()=>$('vram').focus();
 for (const id of ['ram','vram','freeVram','availableRam','nativeLimit']) $(id).addEventListener('input',() => {
   editedCapacity.add(id);
   memorySources[id] = 'Manually entered';
   updateInputs();
 });
 for (const id of ['arch','topology','context','target','sequences','overhead']) $(id).addEventListener('input',()=>{
-  if(selectedHardware&&(simulationResult||current)) resetBenchmarkForHardware();
+  if(id!=='target'&&selectedHardware&&(simulationResult||current?.simulated))
+    resetBenchmarkForHardware('Settings changed. Run a simulation for this scenario.');
   updateInputs();
 });
-for (const id of ['query','filter']) $(id).addEventListener('input',renderResults);
+for (const id of ['query','filter','resultSort']) $(id).addEventListener('input',renderResults);
 $('run').addEventListener('click',runBenchmark);
 $('stop').addEventListener('click',() => {
   if (!current) return;
   $('stop').disabled = true;
   $('stage').textContent = 'Stopping benchmark…';
   current.abort();
+  refreshDiagnostics();
 });
 detect().catch(() => {
   if(selectedHardware) return;
@@ -1174,12 +1354,16 @@ function showModelDetails(entry,result){
     ['Selected context',nativeProfile().tokens+' tokens × '+nativeProfile().sequences+' sequences'],
     ['Weight / KV / overhead',gib(result.weights)+' / '+gib(result.kv)+' / '+gib(result.overhead)],
     ['Total working set',gib(result.workset)],['Theoretical Est.',names[result.verdict]],
-    [$('benchmarkEstimateHeading').textContent,benchmarkNames[result.benchmarkVerdict]],
+    [$('benchmarkEstimateHeading').textContent,estimateLabel(result.benchmarkVerdict)],
     [$('speedHeading').textContent,formatSpeed(result.rate)]]){
     const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;dl.append(dt,dd);
   }detail.append(dl);paragraph(result.reason);if(result.fitDetails) paragraph(result.fitDetails);
   if(result.prompt) paragraph(result.prompt);
   paragraph(notes.caution);
+  const link=document.createElement('a');
+  link.href='https://ollama.com/library/'+tag;link.target='_blank';link.rel='noreferrer';
+  link.textContent='Published build on Ollama';
+  detail.append(link);
   $('modelDialog').showModal();
 }
 $('advancedOpen').addEventListener('click',()=>$('advancedDialog').showModal());

@@ -228,7 +228,7 @@ function createSimulationEngine(calibration) {
         n++;
       }
       const rows=counters.map(({full,split,unknown,rates,prompts}) => ({
-        full:full/n, split:split/n, unknown:unknown/n,
+        full:full/n, split:split/n, unknown:unknown/n, fail:(n-full-split-unknown)/n,
         fullCI:wilson(full,n), splitCI:wilson(split,n),
         fitCI:wilson(full+split,n), fitOrUnknownCI:wilson(full+split+unknown,n),
         rates:range(rates), prompts:range(prompts), speedSamples:rates.length
@@ -275,57 +275,71 @@ function createSimulationEngine(calibration) {
       })};
     });
   }
-  function simulateWorkload({hardware, config, model, contexts, seed}) {
+  function workloadSampler({hardware, config, model, contexts, seed}) {
     const normal=random(seed), fitted=profile(hardware), samples=512;
     const conditions={host:[],gpu:[],cpuUtilization:[],gpuUtilization:[],thermal:[],efficiency:[],overhead:[]};
     const rows=contexts.map(context=>({
-      context, memory:[], headroom:[], prompt:[], decode:[], latency:[],
-      full:0, partial:0, success:0
+      context, memory:[], headroom:[], gpuSplitHeadroom:[], hostSplitHeadroom:[],
+      prompt:[], decode:[], latency:[], full:0, partial:0, unknown:0
     }));
     const timeline=[];
-    for(let sampleIndex=0;sampleIndex<samples;sampleIndex++){
-      const draw=state(hardware,config,fitted,normal);
-      for(const [key,values] of Object.entries(conditions)) if(draw[key]!=null) values.push(draw[key]);
-      for(const row of rows){
-        const [layers,heads,dim,full=layers,window=0,fixed=0,fullWidth=heads*dim]=model.layout;
-        const kv=config.sequences*(4*(fullWidth*full*row.context+
-          heads*dim*(layers-full)*Math.min(window,row.context))/GiB+fixed);
-        const workload={...model,kv};
-        const fit=placement(workload,draw,fitted.shared);
-        const successful=fit.kind==='full'||fit.kind==='split';
-        const activeMemory=fit.workingSet??workload.weights+kv+draw.overhead;
-        const available=fit.kind==='full'?draw.gpu:fit.kind==='split'?Math.min(draw.gpu??0,draw.host??0):0;
-        row.memory.push(activeMemory);
-        row.headroom.push(Math.max(-activeMemory,available-activeMemory));
-        if(fit.kind==='full')row.full++;
-        if(fit.kind==='split')row.partial++;
-        if(successful)row.success++;
-        const decode=throughput(workload,draw,fit,hardware,fitted.shared,config);
-        const prompt=prefillThroughput(workload,draw,fit,hardware,fitted.shared,{...config,tokens:row.context});
-        if(decode>0)row.decode.push(decode);
-        if(prompt>0)row.prompt.push(prompt);
-        if(decode>0)row.latency.push(1/decode*config.sequences);
-        if(row.context===config.tokens) timeline.push({
-          memory:activeMemory,headroom:row.headroom.at(-1),prompt:prompt??null,
-          decode:decode??null,latency:decode>0?1/decode*config.sequences:null,
-          full:fit.kind==='full',partial:fit.kind==='split',
-          matmul:draw.gpuCompute,attention:draw.gpuCompute>0?draw.gpuCompute/Math.max(.001,model.attentionGFlops):null,
-          copy:draw.gpuBandwidth,temperature:draw.thermal,efficiency:draw.efficiency
-        });
+    let sampleIndex=0;
+    function step(size) {
+      const end=Math.min(samples,sampleIndex+size);
+      for(;sampleIndex<end;sampleIndex++){
+        const draw=state(hardware,config,fitted,normal);
+        for(const [key,values] of Object.entries(conditions)) if(draw[key]!=null) values.push(draw[key]);
+        for(const row of rows){
+          const [layers,heads,dim,full=layers,window=0,fixed=0,fullWidth=heads*dim]=model.layout;
+          const kv=config.sequences*(4*(fullWidth*full*row.context+
+            heads*dim*(layers-full)*Math.min(window,row.context))/GiB+fixed);
+          const attentionGFlops=4*(fullWidth*full*row.context+heads*dim*(layers-full)*Math.min(window,row.context))/1e9;
+          const workload={...model,kv,attentionGFlops};
+          const fit=placement(workload,draw,fitted.shared);
+          const fixedCost=kv+draw.overhead+.08*model.weights;
+          const activeMemory=model.weights+fixedCost;
+          const headroom=draw.gpu===null?null:draw.gpu*draw.efficiency-activeMemory;
+          row.memory.push(activeMemory);
+          if(headroom!==null) row.headroom.push(headroom);
+          if(fit.kind==='full')row.full++;
+          if(fit.kind==='unknown')row.unknown++;
+          if(fit.kind==='split'){
+            row.partial++;
+            row.gpuSplitHeadroom.push(draw.gpu*draw.efficiency-(model.weights*fit.fraction+fixedCost));
+            row.hostSplitHeadroom.push(draw.host*draw.efficiency-
+              (fitted.shared?fit.workingSet:model.weights*(1-fit.fraction)+.5));
+          }
+          const decode=throughput(workload,draw,fit,hardware,fitted.shared,config);
+          const prompt=prefillThroughput(workload,draw,fit,hardware,fitted.shared,{...config,tokens:row.context});
+          if(decode>0)row.decode.push(decode);
+          if(prompt>0)row.prompt.push(prompt);
+          if(decode>0)row.latency.push(1/decode*config.sequences);
+          if(row.context===config.tokens) timeline.push({
+            memory:activeMemory,headroom,prompt:prompt??null,decode:decode??null,
+            latency:decode>0?1/decode*config.sequences:null,placement:fit.kind
+          });
+        }
       }
+      if(sampleIndex<samples) return {sampleIndex,samples};
+      const percentile=values=>values.length?range(values):[null,null,null];
+      return {
+        seed,samples,calibrationLevel:fitted.level,timeline,shared:fitted.shared,
+        conditions:Object.fromEntries(Object.entries(conditions).map(([key,values])=>[key,range(values)])),
+        contexts:rows.map(row=>({
+          context:row.context,
+          memory:percentile(row.memory),headroom:percentile(row.headroom),
+          gpuSplitHeadroom:percentile(row.gpuSplitHeadroom),hostSplitHeadroom:percentile(row.hostSplitHeadroom),
+          prompt:percentile(row.prompt),decode:percentile(row.decode),latency:percentile(row.latency),
+          full:row.full/samples,partial:row.partial/samples,unknown:row.unknown/samples,
+          fail:(samples-row.full-row.partial-row.unknown)/samples,
+          fullCI:wilson(row.full,samples),splitCI:wilson(row.partial,samples),
+          fitCI:wilson(row.full+row.partial,samples),
+          fitOrUnknownCI:wilson(row.full+row.partial+row.unknown,samples)
+        }))
+      };
     }
-    const percentile=values=>values.length?range(values):[null,null,null];
-    return {
-      seed,samples,calibrationLevel:fitted.level,timeline,
-      conditions:Object.fromEntries(Object.entries(conditions).map(([key,values])=>[key,range(values)])),
-      contexts:rows.map(row=>({
-        context:row.context,
-        memory:percentile(row.memory),headroom:percentile(row.headroom),
-        prompt:percentile(row.prompt),decode:percentile(row.decode),latency:percentile(row.latency),
-        full:row.full/samples,partial:row.partial/samples,success:row.success/samples,
-        fullCI:wilson(row.full,samples),successCI:wilson(row.success,samples)
-      }))
-    };
+    return {step};
   }
-  return {create, classify, validate, simulateWorkload};
+  const simulateWorkload = input => workloadSampler(input).step(512);
+  return {create, classify, validate, simulateWorkload, workloadSampler};
 }

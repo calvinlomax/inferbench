@@ -80,13 +80,23 @@ try:
     send('Page.enable')
     send('Runtime.enable')
     send('Log.enable')
-    send('Page.navigate', {'url':Path(sys.argv[1]).resolve().as_uri()})
+    cpu_only = '--cpu-only' in sys.argv
+    if cpu_only:
+        send('Page.addScriptToEvaluateOnNewDocument', {'source':"Object.defineProperty(navigator,'gpu',{value:undefined})"})
+    url = sys.argv[1] if sys.argv[1].startswith('https://') else Path(sys.argv[1]).resolve().as_uri()
+    send('Page.navigate', {'url':url})
     wait_ready()
     initial = evaluate("({state:document.getElementById('state').textContent,metrics:document.querySelectorAll('.metric').length,stylesheetLoaded:document.querySelector('link[rel=stylesheet]').sheet!==null})")
     print(json.dumps({'initial':initial, 'errors':errors}), flush=True)
-    assert initial['state'] == 'Ready' and initial['metrics'] == 4
+    assert initial['state'] == 'Ready'
     assert initial['stylesheetLoaded']
     assert evaluate("getComputedStyle(document.documentElement).colorScheme") == 'dark'
+    if '--smoke' in sys.argv:
+        assert evaluate("catalog.length>0 && $('rows').rows.length>0")
+        assert not errors, errors
+        print('PASS: deployed page loads its catalog and renders model rows', flush=True)
+        sys.exit(0)
+    assert initial['metrics'] == 8
     cases=Path(__file__).with_name('memory-cases.js').read_text()
     print(json.dumps({'memory_tests':evaluate(cases)}), flush=True)
     assert evaluate("document.getElementById('advancedDialog').open") is False
@@ -94,7 +104,7 @@ try:
     assert evaluate("document.getElementById('advancedDialog').open")
     evaluate("document.getElementById('advancedDialog').close()")
     evaluate("document.querySelector('#rows button').click()")
-    assert evaluate("document.getElementById('modelDialog').open && document.getElementById('modelDetail').textContent.includes('working set')")
+    assert evaluate("document.getElementById('modelDialog').open && document.getElementById('modelDetail').textContent.includes('working set') && !!$('modelDetail').querySelector('a')")
     evaluate("document.getElementById('modelDialog').close()")
     started=time.monotonic()
     evaluate("document.getElementById('run').click()")
@@ -103,16 +113,25 @@ try:
     finished = evaluate("({state:document.getElementById('state').textContent,stage:document.getElementById('stage').textContent,rows:document.querySelectorAll('#rows tr').length,cpu:[...document.querySelectorAll('[id^=\"cpu-\"]')].map(e=>e.textContent),gpu:[...document.querySelectorAll('[id^=\"gpu-\"]')].map(e=>e.textContent)})")
     print(json.dumps({'finished':finished, 'errors':errors}), flush=True)
     assert finished['state'] == 'Complete' and finished['rows'] == evaluate('catalog.length')
-    assert evaluate("$('benchmarkEstimateHeading').textContent==='Computed Est.' && Array.from($('rows').rows).every(row=>row.cells[7].textContent!=='Not Benchmarked')")
+    assert evaluate("$('benchmarkEstimateHeading').textContent==='Computed Est.' && Array.from($('rows').rows).every(row=>row.cells[3].textContent!=='Not Benchmarked')")
     assert all(v not in ['Unavailable', '\u2014'] for v in finished['cpu'])
+    if cpu_only:
+        assert evaluate("$('gpuAvailability').textContent.includes('WebGPU unavailable') && !detected.adapter")
+        assert all(v == '\u2014' for v in finished['gpu'])
+    assert evaluate("""(() => {
+        const time = $('measurementTime').textContent;
+        $('context').value='8192'; $('context').dispatchEvent(new Event('input'));
+        $('target').value='10'; $('target').dispatchEvent(new Event('input'));
+        return assessed && time && $('measurementTime').textContent===time;
+    })()""")
     evaluate("document.getElementById('query').value='Qwen'; document.getElementById('query').dispatchEvent(new Event('input'))")
-    assert evaluate("[...document.querySelectorAll('#rows tr')].every(row=>row.textContent.includes('Qwen') || row.querySelector('a')?.href.includes('qwen'))")
+    assert evaluate("[...document.querySelectorAll('#rows tr')].every(row=>row.dataset.build.includes('qwen'))")
     evaluate("document.querySelector('[data-series=cpu]').click()")
     assert evaluate("document.querySelector('[data-series=cpu]').getAttribute('aria-pressed')") == 'false'
     evaluate("document.getElementById('traceWindow').value='20'; document.getElementById('traceWindow').dispatchEvent(new Event('change'))")
     assert evaluate("document.getElementById('traceScale').textContent.includes('20 s')")
     evaluate("document.getElementById('pause').click()")
-    assert evaluate("document.getElementById('pause').textContent") == 'Resume graph'
+    assert evaluate("document.getElementById('pause').textContent") == 'Resume view'
     evaluate("document.getElementById('resetGraph').click()")
     assert evaluate("tracking.points.length") == 0
     assert not errors, errors
