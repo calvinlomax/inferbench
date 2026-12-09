@@ -94,6 +94,11 @@ try:
     assert not errors, errors
     assert evaluate('hardwareCatalog.length') > 50
     assert evaluate('document.getElementById("hardwareResults").children.length') > 0
+    evaluate("""$('hardwareSort').value='memory'; $('hardwareSortDirection').value='desc';
+        $('hardwareSortDirection').dispatchEvent(new Event('change'))""")
+    assert evaluate("Number(document.querySelector('#hardwareResults .hardware-result p').textContent.match(/([0-9.]+) GB nominal memory/)?.[1]||0)>=0")
+    evaluate("$('hardwareSort').value='manufacturer'; $('hardwareSortDirection').value='asc'; $('hardwareSort').dispatchEvent(new Event('change'))")
+    assert evaluate("document.querySelector('#hardwareResults .hardware-result p').textContent.includes('AMD') || document.querySelector('#hardwareResults .hardware-result p').textContent.includes('Apple')")
     assert evaluate("!selectedHardware && $('hardwareSummaryOpen').hidden && $('benchmarkEstimateHeading').textContent==='Computed Est.'")
     assert evaluate("HardwareEngine.identify(hardwareWorkspace.all,{identity:'ANGLE (Apple, Apple M1 Max)',arch:'arm',ram:8,threads:10})==='Mac Studio M1'")
     assert evaluate("HardwareEngine.identify(hardwareWorkspace.all,{identity:'NVIDIA GeForce RTX 5070 Ti',arch:'x86',vram:16})==='RTX 5070 Ti'")

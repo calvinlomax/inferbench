@@ -56,8 +56,32 @@
     if(r.unifiedBandwidthGBs!==null)pieces.push(r.unifiedBandwidthGBs+' GB/s unified');
     return pieces.filter(Boolean).join(' · ');
   }
+  function sortValue(record,key){
+    if(key==='memory') return memory(record);
+    if(key==='bandwidth') return record.gpuBandwidthGBs??record.unifiedBandwidthGBs;
+    if(key==='precision') return (record.compute||[]).map(c=>c.precision).sort().join(', ');
+    if(key==='memoryConfiguration') return record.memoryType||record.memoryArchitecture||'';
+    if(key==='processor') return cpu(record);
+    if(key==='runtime') return runtime(record);
+    if(key==='manufacturer') return record.vendor;
+    if(key==='category') return record.kind;
+    if(key==='family') return record.family;
+    if(key==='year'||key==='generation') return key==='year'?(record.year??null):(record.generation||String(record.year??''));
+    return record.name;
+  }
+  function sortRecords(records){
+    const key=$('hardwareSort').value;if(!key)return records;
+    const direction=$('hardwareSortDirection').value==='desc'?-1:1;
+    return records.slice().sort((a,b)=>{
+      const av=sortValue(a,key),bv=sortValue(b,key);
+      if(av===null||av===undefined||av==='')return 1;
+      if(bv===null||bv===undefined||bv==='')return -1;
+      if(typeof av==='number'&&typeof bv==='number')return (av-bv)*direction;
+      return String(av).localeCompare(String(bv),undefined,{numeric:true,sensitivity:'base'})*direction;
+    });
+  }
   function renderCatalog(){
-    const records=filtered();$('hardwareCount').textContent=records.length+' documented configurations match';
+    const records=sortRecords(filtered());$('hardwareCount').textContent=records.length+' documented configurations match';
     const out=$('hardwareResults');out.replaceChildren();
     for(const r of records.slice(0,120)){
       const card=document.createElement('article');card.className='hardware-result';
@@ -173,6 +197,7 @@
   }
   for(const [id,values] of [['hardwareVendor',unique(all.map(r=>r.vendor))],['hardwareCategory',unique(all.map(r=>r.kind))],['hardwareYear',unique(all.map(r=>String(r.year||'Unknown')))],['hardwarePrecision',unique(all.flatMap(r=>(r.compute||[]).map(c=>c.precision)))]])select(id,values);
   for(const id of ['hardwareSearch','hardwareVendor','hardwareCategory','hardwareYear','hardwareMinMemory','hardwareMinBandwidth','hardwarePrecision','hardwareRuntime','hardwareFamily','hardwareGeneration','hardwareProcessor','hardwareMemory'])$(id).addEventListener('input',cascade);
+  for(const id of ['hardwareSort','hardwareSortDirection'])$(id).addEventListener('change',renderCatalog);
   cascade();
   function openPicker(replace){
     replaceOnAdd=replace;cascade();renderCustom();$('tabCatalog').click();$('hardwareDialog').showModal();
