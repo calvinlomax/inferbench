@@ -601,7 +601,19 @@ dialog[open] { animation: pop 0.16s ease-out; }
 .hardware-dialog-bar h2 { margin: 0; }
 .hardware-dialog-body { max-height: 78vh; overflow: auto; padding-top: 0.8rem; }
 .hardware-filters[hidden] { display: none; }
-#filtersOpen { margin: 0.5rem 0; }
+.hardware-catalog-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: end;
+  gap: 0.6rem;
+  padding: 0.15rem 0 0.7rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.hardware-catalog-toolbar label { flex: 1 1 auto; }
+.hardware-catalog-toolbar #filtersOpen { flex: 0 0 auto; }
 .hardware-tabs, .hardware-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem; }
 
 .hardware-tabs [aria-selected="true"] {

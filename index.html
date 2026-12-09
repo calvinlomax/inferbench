@@ -30,7 +30,7 @@
 <label>Context window<select id="context"><option value="2048">2,048 tokens</option><option value="4096" selected>4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option></select></label>
 <label>Target speed<select id="target"><option value="2">2 tok/s</option><option value="5" selected>5 tok/s</option><option value="10">10 tok/s</option><option value="20">20 tok/s</option></select></label>
 </div>
-<button class="button" id="hardwareSummaryOpen" type="button">View hardware summary</button>
+<button class="button" id="hardwareSummaryOpen" type="button" hidden>View hardware summary</button>
 <p class="hint" id="memHint">Enter installed capacity to improve the assessment. Shared GPU memory uses the same RAM pool.</p>
 <button class="button advanced-trigger" id="advancedOpen" type="button">Advanced</button>
 </section>
@@ -93,8 +93,7 @@
 </dialog>
 <dialog id="hardwareDialog" aria-labelledby="hardwareTitle"><div class="hardware-dialog-bar"><h2 id="hardwareTitle">Hardware configuration</h2><button class="button" type="button" data-close="hardwareDialog">Close</button></div><div class="hardware-dialog-body">
 <div class="hardware-tabs" role="tablist"><button class="button" id="tabCatalog" role="tab" aria-selected="true" type="button">Preconfigured Hardware</button><button class="button" id="tabCustom" role="tab" aria-selected="false" type="button">Custom Configuration</button></div>
-<section id="catalogPanel" role="tabpanel" aria-labelledby="tabCatalog"><button class="button" id="filtersOpen" type="button">Filters</button><div class="controls hardware-filters" id="hardwareFilters">
-<label class="wide">Search hardware<input id="hardwareSearch" type="search" placeholder="Model, chip, memory, architecture or alias"></label>
+<section id="catalogPanel" role="tabpanel" aria-labelledby="tabCatalog"><div class="hardware-catalog-toolbar"><label class="wide">Search hardware<input id="hardwareSearch" type="search" placeholder="Model, chip, memory, architecture or alias"></label><button class="button" id="filtersOpen" type="button" aria-expanded="false" aria-controls="hardwareFilters">Filters</button></div><div class="controls hardware-filters" id="hardwareFilters" hidden>
 <label>Manufacturer<select id="hardwareVendor"></select></label><label>Category<select id="hardwareCategory"></select></label>
 <label>Release year<select id="hardwareYear"></select></label><label>Minimum memory (GB)<input id="hardwareMinMemory" type="number" min="0" step="any"></label>
 <label>Minimum bandwidth (GB/s)<input id="hardwareMinBandwidth" type="number" min="0" step="any"></label><label>Precision<select id="hardwarePrecision"></select></label>

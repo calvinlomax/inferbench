@@ -65,7 +65,7 @@
       const add=document.createElement('button');add.type='button';add.className='button';add.textContent='Add';
       add.onclick=()=>{const qty=Number($('hardwareQuantity').value),node=$('hardwareNode').value.trim();
         if(!Number.isInteger(qty)||qty<1||qty>128||!node){status('Enter a quantity from 1 to 128 and a node ID.');return;}
-        state.items.push(HardwareEngine.createItem(r,qty,node));refresh();status('Added '+r.name+'.');};
+        state.items.push(HardwareEngine.createItem(r,qty,node));refresh();status('Added '+r.name+'.');$('hardwareDialog').close();};
       head.append(title,add);card.append(head);
       const line=document.createElement('p');line.textContent=spec(r);card.append(line);
       const detail=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Specifications and sources';detail.append(summary);
@@ -129,13 +129,13 @@
     if(r.gpuMemoryGB!==null && r.gpuCount===1){assignMemory('vram',HardwareEngine.gbToGiB(r.gpuMemoryGB),'Hardware catalog: '+r.name);}
     updateInputs();
   }
-  function refresh(){renderCustom();summary();applySingle();try{localStorage.setItem('inferbench.hardware.v1',JSON.stringify({version:1,items:state.items,links:state.links}));}catch{}}
+  function refresh(){renderCustom();summary();$('hardwareSummaryOpen').hidden=!state.items.length;applySingle();try{localStorage.setItem('inferbench.hardware.v1',JSON.stringify({version:1,items:state.items,links:state.links}));}catch{}}
   for(const [id,values] of [['hardwareVendor',unique(all.map(r=>r.vendor))],['hardwareCategory',unique(all.map(r=>r.kind))],['hardwareYear',unique(all.map(r=>String(r.year||'Unknown')))],['hardwarePrecision',unique(all.flatMap(r=>(r.compute||[]).map(c=>c.precision)))]])select(id,values);
   for(const id of ['hardwareSearch','hardwareVendor','hardwareCategory','hardwareYear','hardwareMinMemory','hardwareMinBandwidth','hardwarePrecision','hardwareRuntime','hardwareFamily','hardwareGeneration','hardwareProcessor','hardwareMemory'])$(id).addEventListener('input',cascade);
   cascade();
   $('hardwareOpen').onclick=()=>$('hardwareDialog').showModal();
   $('hardwareSummaryOpen').onclick=()=>{$('hardwareSummaryDialog').showModal();summary();};
-  $('filtersOpen').onclick=()=>{$('hardwareFilters').hidden=!$('hardwareFilters').hidden;};
+  $('filtersOpen').onclick=()=>{const filters=$('hardwareFilters');filters.hidden=!filters.hidden;$('filtersOpen').setAttribute('aria-expanded',String(!filters.hidden));};
   for(const [tab,panel,other,otherPanel] of [['tabCatalog','catalogPanel','tabCustom','customPanel'],['tabCustom','customPanel','tabCatalog','catalogPanel']])$(tab).onclick=()=>{$(panel).hidden=false;$(otherPanel).hidden=true;$(tab).setAttribute('aria-selected','true');$(other).setAttribute('aria-selected','false');};
   $('addManualHardware').onclick=()=>{state.items.push(HardwareEngine.createItem(null));refresh();};
   $('duplicateHardware').onclick=()=>{const copies=state.items.map(i=>({...structuredClone(i),instanceId:crypto.randomUUID(),node:i.node+'-copy'}));state.items.push(...copies);refresh();};

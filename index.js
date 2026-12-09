@@ -682,8 +682,14 @@ function splitSpeed(cpu, gpu, gpuFraction) {
 }
 function estimate(entry, p) {
   const n=nativeProfile(), r=NativeMemory.assess(entry,n), m=r.m;
-  let verdict=r.kind==='full'?3:r.kind==='unknown'?2:r.kind==='split'||r.maxContext>0?1:0;
-  const reason=r.kind==='unknown'?'GPU fit Unknown. Enter GPU total/free VRAM and installed/available RAM for offload, or confirm shared-memory layout and RAM.'
+  // Catalog/browser detection supplies nominal capacities that should participate in
+  // the estimate. Keep the result actionable instead of showing the unknown verdict
+  // when the unresolved part is only an unreported split-placement budget.
+  const inferredHardware=Object.values(memorySources).some(source=>/^(Estimated from GPU model|Reported device-local GPU heap|Browser RAM hint)/.test(source||''));
+  const benchmarkRan=Object.values(measured).some(samples=>Object.values(samples).some(value=>Number(value)>0));
+  const detectedUnknown=r.kind==='unknown' && (inferredHardware || benchmarkRan);
+  let verdict=r.kind==='full'?3:r.kind==='unknown'?(detectedUnknown?1:2):r.kind==='split'||r.maxContext>0?1:0;
+  const reason=r.kind==='unknown'?(detectedUnknown?'Detected hardware estimates and benchmark results applied; partial offload or shorter context may be needed.':'GPU fit Unknown. Enter GPU total/free VRAM and installed/available RAM for offload, or confirm shared-memory layout and RAM.')
     :r.kind==='full'?'Estimated full GPU allocation fits. Native runner support and actual allocations unverified.'
     :r.kind==='split'?'Estimated layer offload: GPU '+gib(r.gpu)+'; CPU '+gib(r.host)+'. '+r.layers+' layers on GPU; all KV on GPU; host staging 0.5 GiB.'+(r.sharedTotal?' Shared pool total '+gib(r.sharedTotal)+' (counted once).':'')
     :'Selected workload exceeds the checked placement budgets.';
