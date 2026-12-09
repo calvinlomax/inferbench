@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>InferBench — Local Model Benchmarking</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header class="wrap top"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>InferBench</div><small>Offline · No model downloads</small></header>
+<main class="wrap">
+<section class="hero" aria-labelledby="title">
+<div><h1 id="title">What can you run?</h1><p>Measure how your machine handles transformer workloads and find open-weight LLMs that will work on your hardware.</p></div>
+<div class="actions"><button class="button primary" id="run" disabled>Run benchmark</button><button class="button" id="stop" disabled>Stop</button><button class="button" id="pause" type="button">Pause graph</button><button class="button" id="resetGraph" type="button">Reset graph</button></div>
+</section>
+<div class="layout">
+<section class="panel" aria-labelledby="machine-title">
+<div class="head"><h2 id="machine-title">Hardware and memory</h2><div class="actions"><button class="button" id="redetect" type="button">Auto detect</button><button class="button" id="hardwareOpen" type="button">Select hardware</button></div></div>
+<dl class="hardware">
+<div><dt>CPU</dt><dd id="cpuInfo">Detecting…</dd></div>
+<div><dt>GPU</dt><dd id="gpuInfo">Detecting…</dd></div>
+<div><dt>RAM</dt><dd id="ramInfo">Detecting…</dd></div>
+</dl>
+<div class="controls">
+<label class="wide">CPU architecture<select id="arch"><option value="auto">Auto-detect</option><option value="arm">ARM / Apple silicon</option><option value="x86">x86 / x64</option><option value="other">Other</option></select></label>
+<label class="wide">Memory architecture<select id="topology"><option value="auto">Auto-detect</option><option value="unified">Unified memory</option><option value="integrated">Integrated graphics, shared RAM</option><option value="dedicated">Discrete GPU, dedicated VRAM</option><option value="cpu">System RAM, CPU only</option></select></label>
+<label>Available RAM (GiB)<input id="ram" type="number" min="0.25" max="4096" step="any" placeholder="Unknown" aria-describedby="ramSource"><small id="ramSource" aria-live="polite"></small></label>
+<label>Est. VRAM (GiB)<input id="vram" type="number" min="0.25" max="2048" step="any" placeholder="Unknown" aria-describedby="vramSource"><small id="vramSource" aria-live="polite"></small></label>
+<label>Context window<select id="context"><option value="2048">2,048 tokens</option><option value="4096" selected>4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option></select></label>
+<label>Target speed<select id="target"><option value="2">2 tok/s</option><option value="5" selected>5 tok/s</option><option value="10">10 tok/s</option><option value="20">20 tok/s</option></select></label>
+</div>
+<button class="button" id="hardwareSummaryOpen" type="button">View hardware summary</button>
+<p class="hint" id="memHint">Enter installed capacity to improve the assessment. Shared GPU memory uses the same RAM pool.</p>
+<button class="button advanced-trigger" id="advancedOpen" type="button">Advanced</button>
+</section>
+<section class="panel" aria-labelledby="telemetry-title">
+<div class="head"><div><h2 id="telemetry-title">Live benchmark</h2><small>Benchmark activity on this browser tab</small></div><span class="state" id="state">Detecting hardware</span></div>
+<progress id="progress" value="0" max="1" aria-label="Benchmark progress"></progress>
+<p class="stage" id="stage" role="status">Loading benchmark… Keep index.html, index.js, model-catalog.js, gpu-catalog.js, report-parsers.js, memory-estimator.js, cpu-worker.js and style.css in the same folder, and enable JavaScript in your browser.</p>
+<div class="trace">
+<div class="trace-controls"><div class="legend" id="traceLegend"><button type="button" data-series="cpu" style="--color:#ab91ff" aria-pressed="true">CPU activity</button><button type="button" data-series="gpu" style="--color:#37e0bd" aria-pressed="true">GPU activity</button><button type="button" data-series="mem" style="--color:#ffb45c" aria-pressed="true">Tensor buffers</button></div><label>Window <select id="traceWindow"><option value="20">20 s</option><option value="30" selected>30 s</option><option value="60">60 s</option><option value="120">120 s</option></select></label><label>Left axis <select id="traceUnit"><option value="percent">Activity %</option><option value="fraction">Activity 0–1</option></select></label><label>Right axis <select id="memoryUnit"><option value="MiB">MiB</option><option value="GiB">GiB</option></select></label></div>
+<div class="chart-wrap"><canvas id="trace" role="img" aria-label="Live CPU and GPU activity with tensor memory on a separate axis"></canvas><div id="traceTooltip" class="chart-tooltip" hidden></div></div>
+<small id="traceScale">Activity (left) · tensor buffers (right)</small>
+</div>
+<div class="metrics" id="metrics"></div>
+<p class="hint" id="pressure">CPU pressure · waiting for a run</p>
+<p class="hint" id="alloc">Tensor buffers and JavaScript heap will appear during the run.</p>
+<p class="hint">The timeline shows workload activity and the app’s own allocations. GPU memory detection reports capacity. System-wide utilization, free RAM, live VRAM usage, temperature and power are unavailable here.</p>
+</section>
+</div>
+<section class="panel results" aria-labelledby="models-title">
+<div class="head"><div><h2 id="models-title">Native runner memory fit</h2><small id="resultsNote">Run the benchmark to estimate fit and decode speed.</small></div>
+<div class="filter"><label>Model<input id="query" type="search" placeholder="Search models"></label><label>Verdict<select id="filter"><option value="">All verdicts</option></select></label></div></div>
+<div id="summary" class="summary"></div>
+<div class="table-scroll" tabindex="0" aria-label="Model results table"><table>
+<thead><tr><th scope="col">Model / build</th><th scope="col">Weights (published build)</th><th scope="col">KV cache (FP16)</th><th scope="col">Runtime overhead</th><th scope="col">Total working set</th><th scope="col">Browser-derived speed estimate</th><th scope="col">Verdict</th><th scope="col">Details</th></tr></thead>
+<tbody id="rows"><tr><td colspan="8" class="empty">Results will appear here after the benchmark.</td></tr></tbody>
+</table></div>
+</section>
+<section class="panel foot" aria-label="Sources and methodology">
+<details><summary>How the benchmark works</summary>
+<p>CPU tests run in bounded Web Workers. WebGPU tests run equivalent kernels on the browser’s preferred adapter when the browser makes one available. Both test FP32 matrix multiplication (prompt projections), causal scaled dot-product attention with softmax, packed 4-bit matrix-vector multiplication (single-token decode), and large-buffer copies. The packed kernel models nibble unpacking and scaling. It uses a simplified layout. Tests warm up, check for finite, expected results and report median batch throughput. Buffer-copy bandwidth reports bytes read plus bytes written.</p>
+<p>The activity trace shows the fraction of each sample interval during which workers had work outstanding or the GPU queue had work in flight. Those fractions measure this test’s activity. Tensor allocations count explicit CPU arrays and GPU buffer sizes. The JS heap reading, when available, is a browser-provided estimate and excludes GPU memory. Supported browsers also report coarse CPU pressure states.</p>
+</details>
+<details><summary>Native fit assumptions</summary><p>Estimates use the selected quantized build’s published, rounded weight size, FP16 KV per concurrent sequence and runtime overhead of the entered base plus 8% of weights. Weight size stays fixed across sequences. Sliding-window, full-attention width and fixed-state fields follow the catalog and assume native runner support. Actual Ollama/llama.cpp allocation behavior is unverified.</p><p>Full GPU fit is checked first. Partial offload assumes uniform weight bytes per layer, all KV and runtime overhead on GPU, remaining weights on CPU and 0.5 GiB host staging. CPU and GPU requirements must each fit their own budget. Shared memory is counted once. Maximum justified context searches from 1 up to your selected context, for either full GPU or this split placement; it is not the model’s advertised context limit.</p><p>Native fit is independent of browser throughput. Browser measurements inform heuristic single-sequence speed ranges only, not native capacity or runtime compatibility.</p></details>
+<details><summary>Model and browser sources</summary>
+<ul>
+<li>Published build sizes and quantizations are linked by model in the results. Sizes were checked on December 9, 2026 and converted from decimal GB to GiB.</li>
+<li><a href="https://huggingface.co/Qwen" target="_blank" rel="noreferrer">Qwen architecture configs</a> · <a href="https://huggingface.co/meta-llama" target="_blank" rel="noreferrer">Meta Llama configs</a> · <a href="https://huggingface.co/google/gemma-4-31B-it/blob/main/config.json" target="_blank" rel="noreferrer">Gemma config</a> · <a href="https://huggingface.co/deepseek-ai/DeepSeek-R1/blob/main/config.json" target="_blank" rel="noreferrer">DeepSeek-R1 config</a> · <a href="https://openai.com/index/introducing-gpt-oss/" target="_blank" rel="noreferrer">OpenAI gpt-oss architecture and memory guidance</a></li>
+<li><a href="https://docs.ollama.com/context-length" target="_blank" rel="noreferrer">Ollama context and offload</a> · <a href="https://docs.ollama.com/gpu" target="_blank" rel="noreferrer">Ollama GPU support</a></li>
+<li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory" target="_blank" rel="noreferrer">Browser RAM estimate</a> · <a href="https://developer.mozilla.org/en-US/docs/Web/API/GPUAdapterInfo" target="_blank" rel="noreferrer">WebGPU hardware disclosure</a> · <a href="https://developer.mozilla.org/en-US/docs/Web/API/Performance/memory" target="_blank" rel="noreferrer">JavaScript heap telemetry</a> · <a href="https://developer.mozilla.org/en-US/docs/Web/API/Compute_Pressure_API" target="_blank" rel="noreferrer">Compute Pressure API</a></li>
+</ul>
+</details>
+</section>
+</main>
+<dialog id="advancedDialog" aria-labelledby="advancedTitle"><div class="dialog-head"><h2 id="advancedTitle">Advanced hardware and memory</h2><button class="button" type="button" data-close="advancedDialog">Close</button></div><div class="controls">
+<label>Free VRAM snapshot (GiB)<input id="freeVram" type="number" min="0" max="2048" step="any"><small id="freeVramSource"></small></label>
+<label>Available system RAM (GiB)<input id="availableRam" type="number" min="0" max="4096" step="any"><small id="availableRamSource"></small></label>
+<label>Native GPU working-set limit (GiB)<input id="nativeLimit" type="number" min="0" max="4096" step="any"><small id="nativeLimitSource"></small></label>
+<label>Concurrent sequences<input id="sequences" type="number" min="1" max="128" value="1"></label>
+<label>Runtime base overhead (GiB)<input id="overhead" type="number" min="0" max="128" step="any" value="0.5"></label>
+<label class="wide">GPU capacity candidates<select id="gpuCandidates"><option value="">No unique GPU model match</option></select></label>
+<label class="wide">Import NVIDIA CSV report<input id="report" type="file" accept=".csv,.txt,text/plain,text/csv"></label>
+<label class="wide">GPU from report<select id="reportGpu"><option value="">Select a GPU after import</option></select></label>
+</div>
+<p id="importStatus" class="hint" role="status"></p>
+
+<details class="hint"><summary>Find memory values without browser flags</summary>
+<p>Save the output of <code>nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv</code> as a CSV or text file. Supported header: <code>name, memory.total [MiB], memory.free [MiB]</code>. Import is local; free VRAM is a snapshot, not live telemetry.</p>
+<p>Windows: Task Manager → Performance → GPU shows dedicated capacity; Memory shows installed and available RAM. Linux: use nvidia-smi or your GPU vendor utility and free -h. macOS: About This Mac shows installed RAM; a native Metal tool can report MTLDevice.recommendedMaxWorkingSetSize in bytes (divide by 1,073,741,824 for GiB). This is a working-set recommendation, not dedicated VRAM.</p></details>
+<p class="hint" id="budgetNote"></p><p class="hint" id="backend"></p>
+</dialog>
+<dialog id="hardwareDialog" aria-labelledby="hardwareTitle"><div class="hardware-dialog-bar"><h2 id="hardwareTitle">Hardware configuration</h2><button class="button" type="button" data-close="hardwareDialog">Close</button></div><div class="hardware-dialog-body">
+<div class="hardware-tabs" role="tablist"><button class="button" id="tabCatalog" role="tab" aria-selected="true" type="button">Preconfigured Hardware</button><button class="button" id="tabCustom" role="tab" aria-selected="false" type="button">Custom Configuration</button></div>
+<section id="catalogPanel" role="tabpanel" aria-labelledby="tabCatalog"><button class="button" id="filtersOpen" type="button">Filters</button><div class="controls hardware-filters" id="hardwareFilters">
+<label class="wide">Search hardware<input id="hardwareSearch" type="search" placeholder="Model, chip, memory, architecture or alias"></label>
+<label>Manufacturer<select id="hardwareVendor"></select></label><label>Category<select id="hardwareCategory"></select></label>
+<label>Release year<select id="hardwareYear"></select></label><label>Minimum memory (GB)<input id="hardwareMinMemory" type="number" min="0" step="any"></label>
+<label>Minimum bandwidth (GB/s)<input id="hardwareMinBandwidth" type="number" min="0" step="any"></label><label>Precision<select id="hardwarePrecision"></select></label>
+<label>Potential runtime family<select id="hardwareRuntime"><option value="">Any</option><option value="Metal">Metal</option><option value="CUDA">CUDA</option><option value="ROCm">ROCm</option><option value="unknown">Unknown</option></select></label>
+<label>Product Family<select id="hardwareFamily"></select></label><label>Generation<select id="hardwareGeneration"></select></label>
+<label>Processor / Accelerator<select id="hardwareProcessor"></select></label><label>Memory Configuration<select id="hardwareMemory"></select></label>
+<label>Quantity<input id="hardwareQuantity" type="number" min="1" max="128" value="1"></label><label>Node ID<input id="hardwareNode" type="text" value="node-1"></label>
+</div><p id="hardwareCount" class="hint"></p><div id="hardwareResults" class="hardware-results"></div></section>
+<section id="customPanel" role="tabpanel" aria-labelledby="tabCustom" hidden><div class="hardware-actions"><button class="button" id="addManualHardware" type="button">Add manual device or system</button><button class="button" id="duplicateHardware" type="button">Duplicate configuration</button><button class="button" id="saveHardware" type="button">Save</button><button class="button" id="loadHardware" type="button">Load saved</button><button class="button" id="exportHardware" type="button">Export JSON</button><label class="button">Import JSON<input id="importHardware" type="file" accept="application/json,.json" hidden></label></div>
+<div id="customItems"></div><fieldset><legend>Connections between nodes</legend><div class="controls"><label>From node<input id="linkFrom" placeholder="node-1"></label><label>To node<input id="linkTo" placeholder="node-2"></label><label>Connection level<select id="linkScope"><option value="within-node">Within node</option><option value="between-nodes">Between nodes</option><option value="rack">Rack infrastructure</option></select></label><label>Interface<select id="linkType"><option>Ethernet</option><option>InfiniBand</option><option>NVLink</option><option>NVLink-C2C</option><option>PCIe</option><option>Thunderbolt</option><option>Other</option></select></label><label>Verified bandwidth (GB/s)<input id="linkBandwidth" type="number" min="0" step="any" placeholder="Unknown"></label></div><button class="button" id="addLink" type="button">Add connection</button><div id="linkList"></div></fieldset></section>
+<p id="hardwareModalStatus" role="status"></p></div></dialog>
+<dialog id="hardwareSummaryDialog" aria-labelledby="hardwareSummaryTitle"><div class="dialog-head"><h2 id="hardwareSummaryTitle">Hardware summary</h2><button class="button" type="button" data-close="hardwareSummaryDialog">Close</button></div><div id="hardwareSummary" class="hardware-summary" aria-live="polite"></div></dialog>
+<dialog id="modelDialog" aria-labelledby="modelTitle"><div class="dialog-head"><h2 id="modelTitle">Model details</h2><button class="button" type="button" data-close="modelDialog">Close</button></div><div id="modelDetail"></div></dialog>
+<script defer src="./model-catalog.js"></script>
+<script defer src="./cpu-worker.js"></script>
+<script defer src="./gpu-catalog.js"></script>
+<script defer src="./report-parsers.js"></script>
+<script defer src="./memory-estimator.js"></script>
+<script defer src="./index.js"></script>
+<script defer src="./hardware-catalog.js"></script>
+<script defer src="./hardware-engine.js"></script>
+<script defer src="./hardware-ui.js"></script>
+</body>
+</html>

@@ -1,0 +1,129 @@
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+profile = tempfile.mkdtemp(prefix='inferbench-browser-')
+chrome_in, write_in = os.pipe()
+read_out, chrome_out = os.pipe()
+os.set_inheritable(chrome_in, True)
+os.set_inheritable(chrome_out, True)
+
+def setup_pipes():
+    os.dup2(chrome_in, 3)
+    os.dup2(chrome_out, 4)
+
+log = tempfile.TemporaryFile()
+chrome = subprocess.Popen([
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '--headless', '--remote-debugging-pipe', '--no-first-run',
+    '--no-default-browser-check', '--disable-background-networking',
+    '--disable-component-update', '--user-data-dir=' + profile,
+], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+   close_fds=False, preexec_fn=setup_pipes)
+os.close(chrome_in)
+os.close(chrome_out)
+buffer = b''
+counter = 0
+session = None
+errors = []
+
+def send(method, params=None):
+    global counter, buffer
+    counter += 1
+    message = {'id':counter, 'method':method, 'params':params or {}}
+    if session:
+        message['sessionId'] = session
+    os.write(write_in, json.dumps(message).encode() + b'\0')
+    deadline = time.monotonic() + 15
+    while True:
+        while b'\0' not in buffer:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([read_out], [], [], remaining)[0]:
+                raise TimeoutError(method)
+            chunk = os.read(read_out, 1024 * 1024)
+            if not chunk:
+                raise RuntimeError('Chrome closed the debugging pipe')
+            buffer += chunk
+        raw, buffer = buffer.split(b'\0', 1)
+        response = json.loads(raw)
+        if response.get('method') == 'Runtime.exceptionThrown':
+            errors.append(response['params']['exceptionDetails'])
+        if response.get('method') == 'Log.entryAdded' and response['params']['entry']['level'] == 'error':
+            errors.append(response['params']['entry'])
+        if response.get('id') == counter:
+            if 'error' in response:
+                raise RuntimeError(response['error'])
+            return response.get('result', {})
+
+def evaluate(expression):
+    result = send('Runtime.evaluate', {'expression':expression, 'returnByValue':True, 'awaitPromise':True})
+    if 'exceptionDetails' in result:
+        raise RuntimeError(result['exceptionDetails'])
+    return result['result'].get('value')
+
+def wait_ready():
+    for _ in range(90):
+        time.sleep(1)
+        if evaluate("!document.getElementById('run').disabled"):
+            return
+    raise TimeoutError('Benchmark did not finish')
+
+try:
+    target = send('Target.createTarget', {'url':'about:blank'})
+    session = send('Target.attachToTarget', {'targetId':target['targetId'], 'flatten':True})['sessionId']
+    send('Page.enable')
+    send('Runtime.enable')
+    send('Log.enable')
+    send('Page.navigate', {'url':Path(sys.argv[1]).resolve().as_uri()})
+    wait_ready()
+    initial = evaluate("({state:document.getElementById('state').textContent,metrics:document.querySelectorAll('.metric').length,stylesheetLoaded:document.querySelector('link[rel=stylesheet]').sheet!==null})")
+    print(json.dumps({'initial':initial, 'errors':errors}), flush=True)
+    assert initial['state'] == 'Ready' and initial['metrics'] == 4
+    assert initial['stylesheetLoaded']
+    assert evaluate("getComputedStyle(document.documentElement).colorScheme") == 'dark'
+    cases=Path(__file__).with_name('memory-cases.js').read_text()
+    print(json.dumps({'memory_tests':evaluate(cases)}), flush=True)
+    assert evaluate("document.getElementById('advancedDialog').open") is False
+    evaluate("document.getElementById('advancedOpen').click()")
+    assert evaluate("document.getElementById('advancedDialog').open")
+    evaluate("document.getElementById('advancedDialog').close()")
+    evaluate("document.querySelector('#rows button').click()")
+    assert evaluate("document.getElementById('modelDialog').open && document.getElementById('modelDetail').textContent.includes('working set')")
+    evaluate("document.getElementById('modelDialog').close()")
+    started=time.monotonic()
+    evaluate("document.getElementById('run').click()")
+    wait_ready()
+    assert time.monotonic()-started>=60, "benchmark finished before 60 seconds"
+    finished = evaluate("({state:document.getElementById('state').textContent,stage:document.getElementById('stage').textContent,rows:document.querySelectorAll('#rows tr').length,cpu:[...document.querySelectorAll('[id^=\"cpu-\"]')].map(e=>e.textContent),gpu:[...document.querySelectorAll('[id^=\"gpu-\"]')].map(e=>e.textContent)})")
+    print(json.dumps({'finished':finished, 'errors':errors}), flush=True)
+    assert finished['state'] == 'Complete' and finished['rows'] == evaluate('catalog.length')
+    assert all(v not in ['Unavailable', '\u2014'] for v in finished['cpu'])
+    evaluate("document.getElementById('query').value='Qwen'; document.getElementById('query').dispatchEvent(new Event('input'))")
+    assert evaluate("[...document.querySelectorAll('#rows tr')].every(row=>row.textContent.includes('Qwen') || row.querySelector('a')?.href.includes('qwen'))")
+    evaluate("document.querySelector('[data-series=cpu]').click()")
+    assert evaluate("document.querySelector('[data-series=cpu]').getAttribute('aria-pressed')") == 'false'
+    evaluate("document.getElementById('traceWindow').value='20'; document.getElementById('traceWindow').dispatchEvent(new Event('change'))")
+    assert evaluate("document.getElementById('traceScale').textContent.includes('20 s')")
+    evaluate("document.getElementById('pause').click()")
+    assert evaluate("document.getElementById('pause').textContent") == 'Resume graph'
+    evaluate("document.getElementById('resetGraph').click()")
+    assert evaluate("tracking.points.length") == 0
+    assert not errors, errors
+    print('PASS: direct file startup, CPU/GPU run, model filtering, stop and rerun', flush=True)
+finally:
+    chrome.terminate()
+    try:
+        chrome.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        chrome.kill()
+        chrome.wait()
+    os.close(write_in)
+    os.close(read_out)
+    log.close()
+    shutil.rmtree(profile, ignore_errors=True)
