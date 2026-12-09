@@ -275,9 +275,26 @@ button:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; }
   border-radius: var(--radius);
 }
 
-.hardware div { display: grid; grid-template-columns: 3.75rem minmax(0, 1fr); gap: 0.5rem; }
+.hardware div { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: 0.5rem; }
+.hardware div[hidden] { display: none; }
+#simulationConditionValues div { grid-template-columns: minmax(8rem,1fr) minmax(0,1fr); }
 .hardware dt { color: var(--muted); }
 .hardware dd { margin: 0; font-weight: 550; overflow-wrap: anywhere; }
+.hardware-mode {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  margin-block: .55rem .8rem;
+}
+.hardware-mode .button { border-radius: 0; white-space: normal; }
+.hardware-mode .button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+.hardware-mode .button:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+.hardware-mode .button[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--primary);
+}
+.hardware-selection-actions { margin-block: .85rem .5rem; }
+.hardware-selection-actions[hidden] { display: none; }
 
 .controls, .metrics { display: grid; gap: 0.6rem; }
 .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }

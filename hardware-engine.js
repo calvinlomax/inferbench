@@ -1,9 +1,53 @@
 // All catalog capacities are nominal vendor GB; calculator inputs use GiB.
 const HardwareEngine=(()=>{
   const gbToGiB=value=>value===null||value===undefined?null:value*1e9/2**30;
+  // Group generated SKUs by product and chip generation. For components,
+  // retain the model and meaningful suffixes (Ti, Laptop, XT, etc.).
+  function shortName(record){
+    const generation=record.chip?.match(/^M\d+\b/i)?.[0];
+    if(record.vendor==='Apple'&&record.family&&generation) return record.family+' '+generation;
+    if(['system','platform'].includes(record.kind)&&/^(?:Precision 7960|Z8 Fury G5|MS-S1 MAX)$/.test(record.family))
+      return record.vendor+' '+record.family;
+    return String(record.name||'Manual hardware')
+      .replace(/^NVIDIA GeForce /i,'')
+      .replace(/^AMD Radeon /i,'Radeon ')
+      .replace(/^(?:AMD (?=Ryzen|EPYC|Threadripper)|Intel (?=Core|Xeon)|NVIDIA (?=DGX|HGX|GB|RTX|Jetson))/i,'')
+      .replace(/\s*\([^)]*\)/g,'')
+      .replace(/\s+\d+(?:\.\d+)?\s*(?:GB|TB)(?: host RAM)?$/i,'')
+      .replace(/\s+(?:\d+ GPU platform|Developer Kit|Workstation Edition)$/i,'')
+      .replace(new RegExp(' '+Number(record.year)+'$'),'')
+      .replace(/\s+/g,' ').trim()||'Manual hardware';
+  }
+  const identityKey=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+  function identify(records,{identity,arch,ram,threads,vram}){
+    const observed=' '+identityKey(identity)+' ';
+    const appleChip=observed.match(/\bapple (m\d+(?: pro| max| ultra)?)\b/)?.[1];
+    if(appleChip){
+      const systems=records.filter(r=>r.vendor==='Apple'&&identityKey(r.chip)===appleChip);
+      const compatible=systems.filter(r=>(!r.cpuCores||!threads||r.cpuCores===threads)&&(!ram||r.unifiedMemoryGB>=ram));
+      const names=new Set(compatible.map(shortName));
+      return names.size===1?[...names][0]:'Apple '+appleChip.replace(/^m/,'M').replace(/ (\w)/g,(_,c)=>' '+c.toUpperCase());
+    }
+    const models=records.filter(r=>['gpu','accelerator'].includes(r.kind)).map(r=>{
+      const name=identityKey(shortName(r)).replace(/^(nvidia|amd|intel) /,'');
+      return {r,name};
+    }).filter(({r,name})=>name.includes(' ')&&observed.includes(' '+name+' ')&&
+      (!/\blaptop\b/.test(observed)||/\blaptop\b/.test(name))&&
+      (!vram||r.gpuMemoryGB==null||Math.abs(r.gpuMemoryGB-vram)<.5));
+    models.sort((a,b)=>b.name.length-a.name.length);
+    if(models.length){
+      const names=new Set(models.filter(m=>m.name.length===models[0].name.length).map(m=>shortName(m.r)));
+      if(names.size===1) return [...names][0];
+    }
+    const systems=records.filter(r=>r.kind==='system'&&r.chip&&identityKey(r.chip).length>=5&&
+      observed.includes(' '+identityKey(r.chip)+' '));
+    const systemNames=new Set(systems.map(shortName));
+    if(systemNames.size===1) return [...systemNames][0];
+    return arch==='arm'?'Local ARM device':arch==='x86'?'Local x86 device':'Local device';
+  }
   function normalize(raw){
     const architecture=raw.memoryArchitecture|| (raw.unifiedMemoryGB!==null?'shared':raw.gpuMemoryGB!==null?'dedicated':'unknown');
-    return {...raw,memoryArchitecture:architecture,category:raw.kind||'unknown',generation:raw.year?String(raw.year):'Unknown',
+    return {...raw,shortName:shortName(raw),memoryArchitecture:architecture,category:raw.kind||'unknown',generation:raw.year?String(raw.year):'Unknown',
       sources:raw.sources||[],gpuDevices:raw.gpuCount||0};
   }
   function validateCatalog(entries){
@@ -20,7 +64,7 @@ const HardwareEngine=(()=>{
   }
   function createItem(record,quantity=1,node='node-1'){
     return {instanceId:crypto.randomUUID(),catalogId:record?.id||null,name:record?.name||'Manual hardware',node,
-      quantity,override:{},manual:record?null:{vendor:'Manual',kind:'component',memoryArchitecture:'unknown',hostMemoryGB:null,unifiedMemoryGB:null,gpuMemoryGB:null,gpuBandwidthGBs:null,unifiedBandwidthGBs:null,compute:[],sources:[]}};
+      quantity,override:{},manual:record?null:{name:'Manual hardware',vendor:'Manual',kind:'component',memoryArchitecture:'unknown',hostMemoryGB:null,unifiedMemoryGB:null,gpuMemoryGB:null,gpuBandwidthGBs:null,unifiedBandwidthGBs:null,compute:[],sources:[]}};
   }
   function resolve(item,byId){const base=item.manual||byId.get(item.catalogId);return base?normalize({...base,...item.override}):null;}
   function aggregate(items,byId,links=[]){
@@ -32,14 +76,19 @@ const HardwareEngine=(()=>{
       for(let i=0;i<q;i++){
         const nodeId=q>1&&['system','platform','rack'].includes(r.kind)?item.node+'-'+(i+1):item.node;
         const node=nodes.get(nodeId)||{id:nodeId,hostGB:0,unifiedGB:0,hostKnown:true,unifiedKnown:true,devices:[]};
-        if(r.hostMemoryGB===null){if(['system','platform','rack','ram'].includes(r.kind)&&r.unifiedMemoryGB===null)node.hostKnown=false;}else node.hostGB+=r.hostMemoryGB;
-        if(r.unifiedMemoryGB===null){if(r.memoryArchitecture==='shared'&&r.kind==='system')node.unifiedKnown=false;}else node.unifiedGB+=r.unifiedMemoryGB;
+        const unified=r.unifiedMemoryGB??(r.memoryArchitecture==='shared'?r.hostMemoryGB:null);
+        if(unified==null){
+          if(r.memoryArchitecture==='shared'&&r.kind==='system')node.unifiedKnown=false;
+          if(r.hostMemoryGB==null&&['system','platform','rack','ram'].includes(r.kind))node.hostKnown=false;
+        } else node.unifiedGB+=unified;
+        if(r.hostMemoryGB!=null&&r.memoryArchitecture!=='shared')node.hostGB+=r.hostMemoryGB;
         const gpuCount=r.gpuCount|| (r.gpuMemoryGB!==null?1:0);
         // Aggregate platform fields are disaggregated only when explicitly marked aggregate.
         for(let j=0;j<gpuCount;j++){
           const aggregateScope=r.memoryScope?.startsWith('aggregate');
           const mem=r.gpuMemoryGB===null?null:r.gpuMemoryGB/(aggregateScope?gpuCount:1);
-          const bw=r.gpuBandwidthGBs===null?null:r.gpuBandwidthGBs/(r.bandwidthScope?.startsWith('aggregate')?gpuCount:1);
+          const bandwidth=r.gpuBandwidthGBs??(r.memoryArchitecture==='shared'?r.unifiedBandwidthGBs:null);
+          const bw=bandwidth==null?null:bandwidth/(r.bandwidthScope?.startsWith('aggregate')?gpuCount:1);
           const d={name:r.name,node:nodeId,memoryGB:mem,bandwidthGBs:bw,architecture:r.memoryArchitecture,sourceId:r.id};
           node.devices.push(d);devices.push(d);
         }
@@ -78,7 +127,7 @@ const HardwareEngine=(()=>{
         const device=node.devices.find(d=>d.architecture==='shared');
         candidates.push({node:node.id,budget,type:'shared',bandwidthGBs:device?.bandwidthGBs??null});
       }
-      for(const d of node.devices)if(d.architecture==='dedicated'&&d.memoryGB!==null)
+      for(const d of node.devices)if(d.architecture!=='shared'&&d.memoryGB!==null)
         candidates.push({node:node.id,budget:NativeMemory.budgets({mode:'dedicated',total:gbToGiB(d.memoryGB)}).gpu,type:'dedicated',bandwidthGBs:d.bandwidthGBs});
     }
     const best=candidates.sort((a,b)=>b.budget-a.budget)[0];
@@ -94,5 +143,5 @@ const HardwareEngine=(()=>{
     const biggest=fits.sort((a,b)=>b.entry[4]-a.entry[4])[0];
     return {fullFits:fits.length,maxModel:biggest?.entry[0]||null,quantizations:[...new Set(fits.map(x=>x.entry[2]))]};
   }
-  return {gbToGiB,normalize,validateCatalog,createItem,resolve,aggregate,compatibility,modelFit,catalogReport};
+  return {gbToGiB,shortName,identify,normalize,validateCatalog,createItem,resolve,aggregate,compatibility,modelFit,catalogReport};
 })();

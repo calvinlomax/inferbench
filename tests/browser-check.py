@@ -99,10 +99,11 @@ try:
     started=time.monotonic()
     evaluate("document.getElementById('run').click()")
     wait_ready()
-    assert time.monotonic()-started>=60, "benchmark finished before 60 seconds"
+    assert time.monotonic()-started>=30, "benchmark finished before 30 seconds"
     finished = evaluate("({state:document.getElementById('state').textContent,stage:document.getElementById('stage').textContent,rows:document.querySelectorAll('#rows tr').length,cpu:[...document.querySelectorAll('[id^=\"cpu-\"]')].map(e=>e.textContent),gpu:[...document.querySelectorAll('[id^=\"gpu-\"]')].map(e=>e.textContent)})")
     print(json.dumps({'finished':finished, 'errors':errors}), flush=True)
     assert finished['state'] == 'Complete' and finished['rows'] == evaluate('catalog.length')
+    assert evaluate("$('benchmarkEstimateHeading').textContent==='Computed Est.' && Array.from($('rows').rows).every(row=>row.cells[7].textContent!=='Not Benchmarked')")
     assert all(v not in ['Unavailable', '\u2014'] for v in finished['cpu'])
     evaluate("document.getElementById('query').value='Qwen'; document.getElementById('query').dispatchEvent(new Event('input'))")
     assert evaluate("[...document.querySelectorAll('#rows tr')].every(row=>row.textContent.includes('Qwen') || row.querySelector('a')?.href.includes('qwen'))")

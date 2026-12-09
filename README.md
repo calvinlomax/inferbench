@@ -64,6 +64,16 @@ GitHub Pages serves every generated browser asset as-is.
 
 ## Native memory estimates
 
+### Selected hardware simulation
+
+The simulation runs from local assets in a Blob Web Worker. Browsers that cannot start the worker run the same sampler in short asynchronous chunks. Each run draws a seed from the browser's cryptographic RNG. To replay, enter the displayed seed with the same hardware, workload, and simulation version.
+
+The model follows [Vidur's profiling approach](https://arxiv.org/abs/2405.05465) by estimating operator performance from measured reference workloads and applying analytical bounds for unprofiled cases. Effective decode bandwidth and prompt compute are calibrated on M1–M3 observations from the [llama.cpp Metal Llama 7B profiling set](https://github.com/ggml-org/llama.cpp/discussions/4167), build `8e672ef`. Normal updates on logit bandwidth fractions and log prompt compute partially pool evidence across the Apple GPU family, generation, and exact SKU. Independent M4 rows from the same build are held out. Other hardware uses wider specification-based priors. The catalog provides nominal ceilings. Runtime load, free memory, thermal behavior, allocator efficiency, and format transfer are scenario assumptions with explicit priors. The validation set does not measure those variables or establish accuracy across vendors, model families, or native runtimes.
+
+Each draw couples memory pressure and thermal load to throughput and allocation behavior. A roofline model estimates prompt and decode speed for successful placements. Fit checks include weights, FP16 KV, runtime overhead, and allocator efficiency. The split model keeps KV on the GPU and uses a separate host budget on discrete systems or one shared pool on unified systems. Discrete split speed requires a known host link. Without a compute ceiling, decode reports a memory-limited estimate. Without a bandwidth ceiling, speed is unavailable.
+
+The simulation uses 256–2,048 draws and checks for stable throughput quantiles and narrow Wilson intervals. Speed intervals show the central 90% of estimable successful draws. Fit intervals measure Monte Carlo sampling uncertainty under the scenario assumptions. Full GPU Fit requires a 95% Wilson lower bound of 90% for full placement. Partial GPU Fit requires a 90% lower bound for either placement and a 50% lower bound for partial placement. Insufficient Memory requires an upper bound of 10% for fit even if unresolved draws could fit. Intermediate cases are Undetermined.
+
 Keep gpu-catalog.js, report-parsers.js and memory-estimator.js beside the other
 app files. GPU model lookup is an intentionally limited offline catalog; unmatched
 or ambiguous names require a report or manual input. No allocation probes are

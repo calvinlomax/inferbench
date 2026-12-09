@@ -16,26 +16,29 @@
 </section>
 <div class="layout">
 <section class="panel" aria-labelledby="machine-title">
-<div class="head"><h2 id="machine-title">Hardware and memory</h2><div class="actions"><button class="button" id="redetect" type="button">Auto detect</button><button class="button" id="hardwareOpen" type="button">Select hardware</button></div></div>
+<h2 id="machine-title">Hardware and memory</h2>
+<div class="hardware-mode" role="group" aria-label="Hardware source"><button class="button" id="redetect" type="button" aria-pressed="true">Auto-detect</button><button class="button" id="hardwareOpen" type="button" aria-pressed="false" aria-haspopup="dialog">Select hardware</button></div>
 <dl class="hardware">
+<div><dt>Device</dt><dd id="deviceInfo">Detecting…</dd></div>
 <div><dt>CPU</dt><dd id="cpuInfo">Detecting…</dd></div>
 <div><dt>GPU</dt><dd id="gpuInfo">Detecting…</dd></div>
 <div><dt>RAM</dt><dd id="ramInfo">Detecting…</dd></div>
+<div id="hardwareBandwidthRow" hidden><dt>Bandwidth</dt><dd id="hardwareBandwidth"></dd></div>
 </dl>
 <div class="controls">
-<label class="wide">CPU architecture<select id="arch"><option value="auto">Auto-detect</option><option value="arm">ARM / Apple silicon</option><option value="x86">x86 / x64</option><option value="other">Other</option></select></label>
-<label class="wide">Memory architecture<select id="topology"><option value="auto">Auto-detect</option><option value="unified">Unified memory</option><option value="integrated">Integrated graphics, shared RAM</option><option value="dedicated">Discrete GPU, dedicated VRAM</option><option value="cpu">System RAM, CPU only</option></select></label>
-<label>Available RAM (GiB)<input id="ram" type="number" min="0.25" max="4096" step="any" placeholder="Unknown" aria-describedby="ramSource"><small id="ramSource" aria-live="polite"></small></label>
+<label class="wide">CPU architecture<select id="arch"><option value="auto">Auto-detect</option><option value="arm">ARM / Apple silicon</option><option value="x86">x86 / x64</option><option value="other">Other</option><option value="unknown" hidden>Unknown</option></select></label>
+<label class="wide">Memory architecture<select id="topology"><option value="auto">Auto-detect</option><option value="unified">Unified memory</option><option value="integrated">Integrated graphics, shared RAM</option><option value="dedicated">Discrete GPU, dedicated VRAM</option><option value="cpu">System RAM, CPU only</option><option value="unknown" hidden>Unknown</option></select></label>
+<label>Installed RAM (GiB)<input id="ram" type="number" min="0.25" max="4096" step="any" placeholder="Unknown" aria-describedby="ramSource"><small id="ramSource" aria-live="polite"></small></label>
 <label>Est. VRAM (GiB)<input id="vram" type="number" min="0.25" max="2048" step="any" placeholder="Unknown" aria-describedby="vramSource"><small id="vramSource" aria-live="polite"></small></label>
 <label>Context window<select id="context"><option value="2048">2,048 tokens</option><option value="4096" selected>4,096 tokens</option><option value="8192">8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option></select></label>
 <label>Target speed<select id="target"><option value="2">2 tok/s</option><option value="5" selected>5 tok/s</option><option value="10">10 tok/s</option><option value="20">20 tok/s</option></select></label>
 </div>
-<button class="button" id="hardwareSummaryOpen" type="button" hidden>View hardware summary</button>
+<div class="actions hardware-selection-actions" id="hardwareSelectionActions" hidden><button class="button" id="hardwareSummaryOpen" type="button" hidden>View hardware summary</button><button class="button" id="hardwareSelectNew" type="button">Select new</button></div>
 <p class="hint" id="memHint">Enter installed capacity to improve the assessment. Shared GPU memory uses the same RAM pool.</p>
 <button class="button advanced-trigger" id="advancedOpen" type="button">Advanced</button>
 </section>
 <section class="panel" aria-labelledby="telemetry-title">
-<div class="head"><div><h2 id="telemetry-title">Live benchmark</h2><small>Benchmark activity on this browser tab</small></div><span class="state" id="state">Detecting hardware</span></div>
+<div class="head"><div><h2 id="telemetry-title">Live Benchmark – Local device</h2><small id="telemetrySource">Measured on this browser tab</small></div><span class="state" id="state">Detecting hardware</span></div>
 <progress id="progress" value="0" max="1" aria-label="Benchmark progress"></progress>
 <p class="stage" id="stage" role="status">Loading benchmark… Keep index.html, index.js, model-catalog.js, gpu-catalog.js, report-parsers.js, memory-estimator.js, cpu-worker.js and style.css in the same folder, and enable JavaScript in your browser.</p>
 <div class="trace">
@@ -46,22 +49,27 @@
 <div class="metrics" id="metrics"></div>
 <p class="hint" id="pressure">CPU pressure · waiting for a run</p>
 <p class="hint" id="alloc">Tensor buffers and JavaScript heap will appear during the run.</p>
-<p class="hint">The timeline shows workload activity and the app’s own allocations. GPU memory detection reports capacity. System-wide utilization, free RAM, live VRAM usage, temperature and power are unavailable here.</p>
+<p class="hint" id="telemetryNote">The timeline shows browser workload activity and the app’s own allocations.</p>
+<details id="simulationOptions" hidden><summary>Simulation seed</summary>
+<label>Replay seed <input id="simulationSeed" type="number" min="0" max="4294967295" step="1" placeholder="Random seed each run"></label>
+<p class="hint" id="simulationRunSeed"></p></details>
+<details id="simulationConditions" hidden><summary>Sampled conditions</summary><p class="hint">Median and central 90% interval for each modeled condition.</p><dl id="simulationConditionValues" class="hardware"></dl></details>
 </section>
 </div>
 <section class="panel results" aria-labelledby="models-title">
 <div class="head"><div><h2 id="models-title">Native runner memory fit</h2><small id="resultsNote">Run the benchmark to estimate fit and decode speed.</small></div>
-<div class="filter"><label>Model<input id="query" type="search" placeholder="Search models"></label><label>Verdict<select id="filter"><option value="">All verdicts</option></select></label></div></div>
+<div class="filter"><label>Model<input id="query" type="search" placeholder="Search models"></label><label>Theoretical Est.<select id="filter"><option value="">All estimates</option></select></label></div></div>
 <div id="summary" class="summary"></div>
 <div class="table-scroll" tabindex="0" aria-label="Model results table"><table>
-<thead><tr><th scope="col">Model / build</th><th scope="col">Weights (published build)</th><th scope="col">KV cache (FP16)</th><th scope="col">Runtime overhead</th><th scope="col">Total working set</th><th scope="col">Browser-derived speed estimate</th><th scope="col">Verdict</th><th scope="col">Details</th></tr></thead>
-<tbody id="rows"><tr><td colspan="8" class="empty">Results will appear here after the benchmark.</td></tr></tbody>
+<thead><tr><th scope="col">Model / build</th><th scope="col">Weights (published build)</th><th scope="col">KV cache (FP16)</th><th scope="col">Runtime overhead</th><th scope="col">Total working set</th><th scope="col" id="speedHeading">Browser-derived speed estimate</th><th scope="col">Theoretical Est.</th><th scope="col" id="benchmarkEstimateHeading">Computed Est.</th><th scope="col">Details</th></tr></thead>
+<tbody id="rows"><tr><td colspan="9" class="empty">Loading model estimates…</td></tr></tbody>
 </table></div>
 </section>
 <section class="panel foot" aria-label="Sources and methodology">
 <details><summary>How the benchmark works</summary>
 <p>CPU tests run in bounded Web Workers. WebGPU tests run equivalent kernels on the browser’s preferred adapter when the browser makes one available. Both test FP32 matrix multiplication (prompt projections), causal scaled dot-product attention with softmax, packed 4-bit matrix-vector multiplication (single-token decode), and large-buffer copies. The packed kernel models nibble unpacking and scaling. It uses a simplified layout. Tests warm up, check for finite, expected results and report median batch throughput. Buffer-copy bandwidth reports bytes read plus bytes written.</p>
-<p>The activity trace shows the fraction of each sample interval during which workers had work outstanding or the GPU queue had work in flight. Those fractions measure this test’s activity. Tensor allocations count explicit CPU arrays and GPU buffer sizes. The JS heap reading, when available, is a browser-provided estimate and excludes GPU memory. Supported browsers also report coarse CPU pressure states.</p>
+<p>In Auto-detect mode, the activity trace shows time with active workers or GPU commands. Tensor allocations count explicit CPU arrays and GPU buffers. Supported browsers also report approximate JavaScript heap use and coarse CPU pressure.</p>
+<p>Selected hardware uses local Monte Carlo sampling and a roofline model. Theoretical Est. checks nominal memory placement. Simulated Est. uses sampled fit probabilities. The speed interval is conditional on successful placements with estimable throughput. Benchmark-derived memory probabilities use modeled runtime conditions.</p>
 </details>
 <details><summary>Native fit assumptions</summary><p>Estimates use the selected quantized build’s published, rounded weight size, FP16 KV per concurrent sequence and runtime overhead of the entered base plus 8% of weights. Weight size stays fixed across sequences. Sliding-window, full-attention width and fixed-state fields follow the catalog and assume native runner support. Actual Ollama/llama.cpp allocation behavior is unverified.</p><p>Full GPU fit is checked first. Partial offload assumes uniform weight bytes per layer, all KV and runtime overhead on GPU, remaining weights on CPU and 0.5 GiB host staging. CPU and GPU requirements must each fit their own budget. Shared memory is counted once. Maximum justified context searches from 1 up to your selected context, for either full GPU or this split placement; it is not the model’s advertised context limit.</p><p>Native fit is independent of browser throughput. Browser measurements inform heuristic single-sequence speed ranges only, not native capacity or runtime compatibility.</p></details>
 <details><summary>Model and browser sources</summary>
@@ -112,6 +120,8 @@
 <script defer src="./gpu-catalog.js"></script>
 <script defer src="./report-parsers.js"></script>
 <script defer src="./memory-estimator.js"></script>
+<script defer src="./simulation-calibration.js"></script>
+<script defer src="./simulation-engine.js"></script>
 <script defer src="./index.js"></script>
 <script defer src="./hardware-catalog.js"></script>
 <script defer src="./hardware-engine.js"></script>

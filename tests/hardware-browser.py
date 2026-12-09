@@ -90,9 +90,14 @@ try:
     print(json.dumps({'catalog_count':evaluate('hardwareCatalog.length'), 'catalog_errors':evaluate('HardwareEngine.validateCatalog(hardwareCatalog)')}),flush=True)
     print(json.dumps({'coverage':evaluate("({systems:hardwareCatalog.filter(x=>x.kind==='system').length,platforms:hardwareCatalog.filter(x=>x.kind==='platform').length,racks:hardwareCatalog.filter(x=>x.kind==='rack').length,components:hardwareCatalog.filter(x=>!['system','platform','rack'].includes(x.kind)).length,unknownMemory:hardwareCatalog.filter(x=>x.hostMemoryGB===null&&x.unifiedMemoryGB===null&&x.gpuMemoryGB===null).length,unknownBandwidth:hardwareCatalog.filter(x=>x.gpuBandwidthGBs===null&&x.unifiedBandwidthGBs===null).length,unknownCost:hardwareCatalog.filter(x=>x.costUSD==null).length})")}),flush=True)
     print(json.dumps({'hardware_tests':evaluate(Path(__file__).with_name('hardware-cases.js').read_text())}),flush=True)
+    print(json.dumps({'simulation_tests':evaluate(Path(__file__).with_name('simulation-cases.js').read_text())}),flush=True)
     assert not errors, errors
     assert evaluate('hardwareCatalog.length') > 50
     assert evaluate('document.getElementById("hardwareResults").children.length') > 0
+    assert evaluate("!selectedHardware && $('hardwareSummaryOpen').hidden && $('benchmarkEstimateHeading').textContent==='Computed Est.'")
+    assert evaluate("HardwareEngine.identify(hardwareWorkspace.all,{identity:'ANGLE (Apple, Apple M1 Max)',arch:'arm',ram:8,threads:10})==='Mac Studio M1'")
+    assert evaluate("HardwareEngine.identify(hardwareWorkspace.all,{identity:'NVIDIA GeForce RTX 5070 Ti',arch:'x86',vram:16})==='RTX 5070 Ti'")
+    auto_fields = evaluate('hardwareFields.map(id=>$(id).value)')
     evaluate('document.getElementById("hardwareOpen").click()')
     assert evaluate('document.getElementById("hardwareDialog").open')
     evaluate('document.getElementById("hardwareSearch").value="Mac Studio"; document.getElementById("hardwareSearch").dispatchEvent(new Event("input"))')
@@ -101,6 +106,37 @@ try:
     assert evaluate('document.getElementById("hardwareResults").children.length') > 0
     evaluate('document.querySelector("#hardwareResults button").click()')
     assert evaluate('hardwareWorkspace.state.items.length') == 1
+    assert evaluate("selectedHardware.name.startsWith('Mac Studio M') && capacity('ram')>0 && $('vram').value==='' && $('telemetry-title').textContent.endsWith(selectedHardware.name)")
+    assert evaluate("!$('hardwareSummaryOpen').hidden && !$('hardwareSelectionActions').hidden && $('benchmarkEstimateHeading').textContent==='Simulated Est.'")
+    assert evaluate("Array.from($('rows').rows).every(row=>row.cells[7].textContent==='Not Benchmarked')")
+    started = time.monotonic()
+    evaluate("$('run').click()")
+    wait_ready()
+    assert time.monotonic()-started >= 30
+    assert evaluate("assessed && $('state').textContent==='Simulation complete' && simulationResult.contexts.length>=6 && $('trace')._workloadPlot.rows.length===simulationResult.contexts.length")
+    assert evaluate("!$('simulationConditions').hidden && $('simulationRunSeed').textContent.includes(String(simulationResult.seed))")
+    assert evaluate("Array.from($('rows').rows).some(row=>row.cells[7].textContent!=='Not Benchmarked')")
+    evaluate("$('hardwareSelectNew').click()")
+    assert evaluate("$('hardwareDialog').open")
+    evaluate("""$('hardwareSearch').value='Raspberry Pi 5';
+        $('hardwareSearch').dispatchEvent(new Event('input'));
+        document.querySelector('#hardwareResults button').click()""")
+    assert evaluate("selectedHardware.name==='Raspberry Pi 5' && topology()==='unified' && capacity('ram')>0 && hardwareWorkspace.state.items.length===1")
+    assert evaluate("$('hardwareSummaryOpen').getBoundingClientRect().top > $('context').getBoundingClientRect().bottom && $('trace')._plot.top>=24")
+    evaluate("""$('hardwareSearch').value='Mac Studio';
+        $('hardwareSearch').dispatchEvent(new Event('input'));
+        $('redetect').click()""")
+    assert evaluate('hardwareFields.map(id=>$(id).value)') == auto_fields
+    assert evaluate("!selectedHardware && !assessed && tracking.points.length===0 && $('hardwareSummaryOpen').hidden && $('benchmarkEstimateHeading').textContent==='Computed Est.'")
+    evaluate("$('hardwareOpen').click(); document.querySelector('#hardwareResults button').click()")
+    assert evaluate('hardwareWorkspace.state.items.length') == 1
+    evaluate("""window.nativeWorkerForTest=window.Worker; window.Worker=undefined;
+        $('simulationSeed').value='42'; $('run').click()""")
+    assert evaluate("simulationResult?.seed===42 && simulationResult.samples===512")
+    evaluate("window.Worker=window.nativeWorkerForTest; $('redetect').click()")
+    wait_ready()
+    assert evaluate("!selectedHardware && !assessed && tracking.points.length===0 && !$('run').disabled && $('stop').disabled")
+    evaluate("$('hardwareOpen').click(); document.querySelector('#hardwareResults button').click()")
     evaluate('document.getElementById("tabCustom").click()')
     assert evaluate('!document.getElementById("customPanel").hidden')
     assert evaluate('document.getElementById("hardwareSummary").textContent.length') > 0
@@ -108,7 +144,7 @@ try:
     assert evaluate("!!localStorage.getItem('inferbench.hardware.saved.v1')")
     evaluate("document.getElementById('addManualHardware').click()")
     assert evaluate('hardwareWorkspace.state.items.length') == 2
-    assert not evaluate("(memorySources.ram||'').startsWith('Hardware catalog') || (memorySources.vram||'').startsWith('Hardware catalog')")
+    assert evaluate("selectedHardware.name==='Custom hardware' && memorySources.ram.startsWith('Hardware catalog')")
     evaluate("document.getElementById('duplicateHardware').click()")
     assert evaluate('hardwareWorkspace.state.items.length') == 4
     evaluate("document.getElementById('loadHardware').click()")
