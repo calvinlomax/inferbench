@@ -62,6 +62,24 @@ function createSimulationEngine(calibration) {
       row => Math.log(row[3]*2*ref.parameters/row[1]), [Math.log(200),1]);
     return {shared, prior, q4, q8, compute, level:q4.level};
   }
+  function performanceInputs(hardware) {
+    const cpu=hardware.hasCPU??(hardware.mode==='cpu'||hardware.cpuCores>0||hardware.cpuBandwidth>0||hardware.cpuFP32>0);
+    const accelerator=hardware.hasAccelerator;
+    // Conservative workload priors, used only when a processor is identified.
+    // Values are modeled ceilings before utilization and contention.
+    const cores=hardware.cpuCores||4;
+    const clock=hardware.cpuGHz||2.0;
+    return {
+      cpuBandwidth:hardware.cpuBandwidth>0?hardware.cpuBandwidth:cpu?Math.min(64,12+3*cores):null,
+      cpuFP32:hardware.cpuFP32>0?hardware.cpuFP32:cpu?cores*clock*8/1000:null,
+      gpuBandwidth:hardware.gpuBandwidth>0?hardware.gpuBandwidth:accelerator?
+        (hardware.mode==='unified'?hardware.cpuBandwidth||32:64):null,
+      gpuFP32:hardware.gpuFP32>0?hardware.gpuFP32:accelerator&&
+        !(hardware.gpuVendor==='Apple'&&generation(hardware.gpuChip)&&hardware.gpuCores>0)?1:null,
+      estimatedCPU:cpu&&!(hardware.cpuBandwidth>0&&hardware.cpuFP32>0),
+      estimatedGPU:!!accelerator&&!(hardware.gpuBandwidth>0&&hardware.gpuFP32>0)
+    };
+  }
 
   function state(hardware, config, calibrationProfile, normal) {
     const {shared, prior, q4, q8, compute, level} = calibrationProfile;
@@ -90,35 +108,43 @@ function createSimulationEngine(calibration) {
     const fittedCompute = compute && hardware.gpuCores>0
       ? hardware.gpuCores*Math.exp(compute.mean+compute.sigma*normal()+contention)*thermal : null;
     const gpuCompute = physicalCompute==null?fittedCompute:fittedCompute==null?physicalCompute:Math.min(physicalCompute,fittedCompute);
-    const host = hardware.ram>0
+    const host = Number.isFinite(hardware.ram)
       ? Math.min(Math.max(0, hardware.ram-1), hardware.ram*fraction(prior.hostAvailable,.81,-.6*pressure)) : null;
     const pool = shared ? hardware.ram : hardware.vram;
-    const available = pool>0 ? pool*fraction(prior.gpuAvailable,.85,-.65*pressure) : null;
+    const available = Number.isFinite(pool)?pool*fraction(prior.gpuAvailable,.85,-.65*pressure):null;
     const gpu = shared?(host===null||available===null?null:Math.min(host,available)):available;
     const efficiency = fraction(.96,.95,-.54*pressure);
     const overhead = config.overhead*(.6+.8*fraction(.5,.9,.6*pressure));
     return {host,gpu,cpuBandwidth,gpuBandwidth,gpuQ4,gpuQ8,cpuCompute,gpuCompute,
-      cpuUtilization,gpuUtilization,thermal,efficiency,overhead,
+      cpuUtilization:cpuBandwidth||cpuCompute?cpuUtilization:null,
+      gpuUtilization:gpuBandwidth||gpuCompute?gpuUtilization:null,thermal,efficiency,overhead,
       kernelTransfer:fraction(.91,.95,contention), expertTraffic:fraction(.60,.8,.4*pressure)};
   }
 
-  function placement(model, draw, shared) {
+  function placement(model, draw, shared, hardware) {
     const device = draw.gpu===null?null:draw.gpu*draw.efficiency;
-    if (device===null) return {kind:'unknown'};
     const fixed = model.kv + draw.overhead + .08*model.weights;
     const workingSet = model.weights+fixed;
+    const cpuFits=draw.host!==null&&workingSet<=draw.host*draw.efficiency;
+    if(hardware.mode==='cpu')return cpuFits?{kind:'cpu',fraction:0,workingSet}:
+      {kind:draw.host===null?'unknown':'fail'};
+    const fallback=kind=>{
+      if(hardware.hasCPU&&cpuFits)return {kind:'cpu',fraction:0,workingSet};
+      return {kind:hardware.hasCPU&&draw.host===null?'unknown':kind};
+    };
+    if (device===null) return fallback('unknown');
     if (workingSet<=device) return {kind:'full', fraction:1, workingSet};
     const layers = Math.min(model.layers-1, Math.floor(model.layers*(device-fixed)/model.weights));
-    if (layers<1) return {kind:'fail'};
+    if (layers<1) return fallback('fail');
     if (draw.host===null) return {kind:'unknown'};
     const fraction = layers/model.layers;
     const hostNeed = shared?workingSet+.5:model.weights*(1-fraction)+.5;
-    if (hostNeed>draw.host*draw.efficiency) return {kind:'fail'};
+    if (hostNeed>draw.host*draw.efficiency) return fallback('fail');
     return {kind:'split', fraction, workingSet:workingSet+.5};
   }
 
   function throughput(model, draw, fit, hardware, shared, config) {
-    if (!(fit.fraction>0)) return null;
+    if (fit.fraction==null) return null;
     const q8 = /^Q8/i.test(model.quant);
     const q4 = /^Q4/i.test(model.quant);
     const quantFactor = q8 || model.quant==='Q4_0' ? 1 : q4 ? draw.kernelTransfer : draw.kernelTransfer*.88;
@@ -131,9 +157,14 @@ function createSimulationEngine(calibration) {
     const workingWeights=model.moe
       ? Math.min(model.weights,model.workingWeights*(.85+.60*draw.expertTraffic))
       : model.workingWeights;
+    const operations = (2*model.active + model.attentionGFlops)*batch;
+    if(fit.kind==='cpu'){
+      if(!(draw.cpuBandwidth>0))return null;
+      return batch/Math.max(GiB*(workingWeights+model.kv)/(draw.cpuBandwidth*quantFactor*1e9),
+        draw.cpuCompute>0?operations/draw.cpuCompute:0);
+    }
     const gpuBytes = GiB*(workingWeights*gpuFraction + model.kv);
     const cpuBytes = GiB*workingWeights*cpuFraction;
-    const operations = (2*model.active + model.attentionGFlops)*batch;
     if (!(gpuBandwidth>0) || (cpuFraction>0 && !(draw.cpuBandwidth>0))) return null;
     let seconds = Math.max(gpuBytes/(gpuBandwidth*1e9),
       draw.gpuCompute>0?operations*gpuFraction/draw.gpuCompute:0);
@@ -142,21 +173,28 @@ function createSimulationEngine(calibration) {
         draw.cpuCompute>0?operations*cpuFraction/draw.cpuCompute:0);
       // For dedicated offload, require a known link before reporting speed.
       if (!shared) {
-        if (!(hardware.linkBandwidth>0)) return null;
-        seconds += batch*4*model.hiddenWidth/(hardware.linkBandwidth*1e9);
+        const link=hardware.linkBandwidth??(hardware.hasAccelerator?4:null);
+        if (!(link>0)) return null;
+        seconds += batch*4*model.hiddenWidth/(link*1e9);
       }
     }
     return batch/seconds;
   }
 
   function prefillThroughput(model, draw, fit, hardware, shared, config) {
-    if (!(fit.fraction>0&&config.tokens>0&&draw.gpuCompute>0&&draw.gpuQ4>0)) return null;
+    if (fit.fraction==null||!(config.tokens>0)) return null;
     const batchTokens=config.tokens*config.sequences;
     const fraction=fit.fraction;
     const cpuFraction=1-fraction;
     const ops=batchTokens*(2*model.active+model.attentionGFlops*.5);
     const bandwidth=/^Q8/i.test(model.quant)?draw.gpuQ8:draw.gpuQ4;
     const quantFactor=/^(Q8_0|Q4_0)$/.test(model.quant)?1:draw.kernelTransfer;
+    if(fit.kind==='cpu'){
+      if(!(draw.cpuCompute>0&&draw.cpuBandwidth>0))return null;
+      return batchTokens/Math.max((model.weights+model.kv)*GiB/(draw.cpuBandwidth*1e9),
+        ops/(draw.cpuCompute*quantFactor));
+    }
+    if(!(draw.gpuCompute>0&&bandwidth>0))return null;
     // A memory-transfer bound and an operator compute bound for the prompt.
     let seconds=Math.max((model.weights*fraction+model.kv)*GiB/(bandwidth*1e9),
       ops*fraction/(draw.gpuCompute*quantFactor));
@@ -164,8 +202,9 @@ function createSimulationEngine(calibration) {
       if(!(draw.cpuCompute>0&&draw.cpuBandwidth>0)) return null;
       seconds+=Math.max(model.weights*cpuFraction*GiB/(draw.cpuBandwidth*1e9),ops*cpuFraction/draw.cpuCompute);
       if(!shared){
-        if(!(hardware.linkBandwidth>0)) return null;
-        seconds+=batchTokens*4*model.hiddenWidth/(hardware.linkBandwidth*1e9);
+        const link=hardware.linkBandwidth??(hardware.hasAccelerator?4:null);
+        if(!(link>0)) return null;
+        seconds+=batchTokens*4*model.hiddenWidth/(link*1e9);
       }
     }
     return batchTokens/seconds;
@@ -180,15 +219,17 @@ function createSimulationEngine(calibration) {
   function classify(row) {
     if (row.fullCI[0]>=.90) return 3;
     if (row.splitCI[0]>=.50 && row.fitCI[0]>=.90) return 1;
+    if (row.cpuCI?.[0]>=.50 && row.fitCI[0]>=.90) return 5;
     if (row.fitOrUnknownCI[1]<=.10) return 0;
     return 2;
   }
 
   function create({hardware, config, models, seed, traceIndex=0}) {
     const normal = random(seed);
+    hardware={...hardware,...performanceInputs(hardware)};
     const fitted = profile(hardware);
-    const counters = models.map(() => ({full:0, split:0, unknown:0, rates:[], prompts:[]}));
-    const metrics = {cpu:{matmul:[],copy:[],decode:[]}, gpu:{matmul:[],copy:[],decode:[]}};
+    const counters = models.map(() => ({full:0, split:0,cpu:0, unknown:0, rates:[], prompts:[]}));
+    const metrics = {cpu:{matmul:[],attention:[],copy:[],decode:[]}, gpu:{matmul:[],attention:[],copy:[],decode:[]}};
     const conditions={host:[],gpu:[],cpuUtilization:[],gpuUtilization:[],thermal:[],efficiency:[],overhead:[]};
     let n=0, previous, stable=0, lastTrace=null;
 
@@ -202,15 +243,18 @@ function createSimulationEngine(calibration) {
         for(const backend of ['cpu','gpu']) {
           const bw=draw[backend+'Bandwidth'];
           const q4=backend==='gpu'?draw.gpuQ4:bw;
-          const fp32=hardware[backend+'FP32']*1000*draw[backend+'Utilization'];
+          const fp32=draw[backend+'Compute'];
           if(bw>0) metrics[backend].copy.push(bw);
           if(q4>0) metrics[backend].decode.push(q4/.625);
           if(fp32>0) metrics[backend].matmul.push(fp32);
+          const model=models[traceIndex];
+          if(fp32>0&&bw>0&&model?.attentionGFlops>0&&model.kv>0)
+            metrics[backend].attention.push(Math.min(fp32/model.attentionGFlops,bw*1e9/(model.kv*GiB))*config.sequences);
         }
         let trace;
         for(const [index,model] of models.entries()){
           const count=counters[index];
-          const fit=placement(model,draw,fitted.shared);
+          const fit=placement(model,draw,fitted.shared,hardware);
           if(fit.kind!=='fail') count[fit.kind]++;
           const rate=throughput(model,draw,fit,hardware,fitted.shared,config);
           if(rate>0) count.rates.push(rate);
@@ -227,13 +271,13 @@ function createSimulationEngine(calibration) {
         }
         n++;
       }
-      const rows=counters.map(({full,split,unknown,rates,prompts}) => ({
-        full:full/n, split:split/n, unknown:unknown/n, fail:(n-full-split-unknown)/n,
-        fullCI:wilson(full,n), splitCI:wilson(split,n),
-        fitCI:wilson(full+split,n), fitOrUnknownCI:wilson(full+split+unknown,n),
+      const rows=counters.map(({full,split,cpu,unknown,rates,prompts}) => ({
+        full:full/n, split:split/n,cpu:cpu/n, unknown:unknown/n, fail:(n-full-split-cpu-unknown)/n,
+        fullCI:wilson(full,n), splitCI:wilson(split,n),cpuCI:wilson(cpu,n),
+        fitCI:wilson(full+split+cpu,n), fitOrUnknownCI:wilson(full+split+cpu+unknown,n),
         rates:range(rates), prompts:range(prompts), speedSamples:rates.length
       }));
-      const precise=rows.every(row=>[row.fitCI,row.fullCI,row.splitCI,row.fitOrUnknownCI]
+      const precise=rows.every(row=>[row.fitCI,row.fullCI,row.splitCI,row.cpuCI,row.fitOrUnknownCI]
         .every(([lo,hi])=>hi-lo<=.08));
       const speedStable=previous && rows.every((row,i)=>['rates','prompts'].every(key=>
         row[key].every((rate,j)=>{
@@ -243,6 +287,7 @@ function createSimulationEngine(calibration) {
       stable=precise&&speedStable?stable+1:0;
       previous=rows;
       return {n, rows, seed, level:fitted.level, trace:lastTrace,
+        estimatedCPU:hardware.estimatedCPU,estimatedGPU:hardware.estimatedGPU,
         conditions:Object.fromEntries(Object.entries(conditions).map(([key,values])=>[key,range(values)])),
         metrics:Object.fromEntries(Object.entries(metrics).map(([device,values])=>
           [device,Object.fromEntries(Object.entries(values).map(([key,list])=>[key,range(list)]))])),
@@ -276,11 +321,12 @@ function createSimulationEngine(calibration) {
     });
   }
   function workloadSampler({hardware, config, model, contexts, seed}) {
+    hardware={...hardware,...performanceInputs(hardware)};
     const normal=random(seed), fitted=profile(hardware), samples=512;
     const conditions={host:[],gpu:[],cpuUtilization:[],gpuUtilization:[],thermal:[],efficiency:[],overhead:[]};
     const rows=contexts.map(context=>({
       context, memory:[], headroom:[], gpuSplitHeadroom:[], hostSplitHeadroom:[],
-      prompt:[], decode:[], latency:[], full:0, partial:0, unknown:0
+      prompt:[], decode:[], latency:[], full:0, partial:0,cpu:0,unknown:0
     }));
     const timeline=[];
     let sampleIndex=0;
@@ -288,6 +334,7 @@ function createSimulationEngine(calibration) {
       const end=Math.min(samples,sampleIndex+size);
       for(;sampleIndex<end;sampleIndex++){
         const draw=state(hardware,config,fitted,normal);
+        const frame=[];
         for(const [key,values] of Object.entries(conditions)) if(draw[key]!=null) values.push(draw[key]);
         for(const row of rows){
           const [layers,heads,dim,full=layers,window=0,fixed=0,fullWidth=heads*dim]=model.layout;
@@ -295,32 +342,37 @@ function createSimulationEngine(calibration) {
             heads*dim*(layers-full)*Math.min(window,row.context))/GiB+fixed);
           const attentionGFlops=4*(fullWidth*full*row.context+heads*dim*(layers-full)*Math.min(window,row.context))/1e9;
           const workload={...model,kv,attentionGFlops};
-          const fit=placement(workload,draw,fitted.shared);
+          const fit=placement(workload,draw,fitted.shared,hardware);
           const fixedCost=kv+draw.overhead+.08*model.weights;
           const activeMemory=model.weights+fixedCost;
-          const headroom=draw.gpu===null?null:draw.gpu*draw.efficiency-activeMemory;
+          const pool=hardware.mode==='cpu'?draw.host:draw.gpu;
+          const headroom=pool===null?null:pool*draw.efficiency-activeMemory;
           row.memory.push(activeMemory);
           if(headroom!==null) row.headroom.push(headroom);
           if(fit.kind==='full')row.full++;
+          if(fit.kind==='cpu')row.cpu++;
           if(fit.kind==='unknown')row.unknown++;
+          let gpuSplitHeadroom=null,hostSplitHeadroom=null;
           if(fit.kind==='split'){
             row.partial++;
-            row.gpuSplitHeadroom.push(draw.gpu*draw.efficiency-(model.weights*fit.fraction+fixedCost));
-            row.hostSplitHeadroom.push(draw.host*draw.efficiency-
-              (fitted.shared?fit.workingSet:model.weights*(1-fit.fraction)+.5));
+            gpuSplitHeadroom=draw.gpu*draw.efficiency-(model.weights*fit.fraction+fixedCost);
+            hostSplitHeadroom=draw.host*draw.efficiency-(fitted.shared?fit.workingSet:model.weights*(1-fit.fraction)+.5);
+            row.gpuSplitHeadroom.push(gpuSplitHeadroom);row.hostSplitHeadroom.push(hostSplitHeadroom);
           }
           const decode=throughput(workload,draw,fit,hardware,fitted.shared,config);
           const prompt=prefillThroughput(workload,draw,fit,hardware,fitted.shared,{...config,tokens:row.context});
           if(decode>0)row.decode.push(decode);
           if(prompt>0)row.prompt.push(prompt);
           if(decode>0)row.latency.push(1/decode*config.sequences);
-          if(row.context===config.tokens) timeline.push({
-            memory:activeMemory,headroom,prompt:prompt??null,decode:decode??null,
-            latency:decode>0?1/decode*config.sequences:null,placement:fit.kind
+          frame.push({
+            context:row.context,memory:activeMemory,headroom,gpuSplitHeadroom,hostSplitHeadroom,prompt,decode,
+            latency:decode>0?1/decode*config.sequences:null,placement:fit.kind,
+            full:fit.kind==='full'?100:0,partial:fit.kind==='split'?100:0,cpu:fit.kind==='cpu'?100:0
           });
         }
+        timeline.push(frame);
       }
-      if(sampleIndex<samples) return {sampleIndex,samples};
+      if(sampleIndex<samples) return {sampleIndex,samples,frame:timeline.at(-1)};
       const percentile=values=>values.length?range(values):[null,null,null];
       return {
         seed,samples,calibrationLevel:fitted.level,timeline,shared:fitted.shared,
@@ -330,11 +382,11 @@ function createSimulationEngine(calibration) {
           memory:percentile(row.memory),headroom:percentile(row.headroom),
           gpuSplitHeadroom:percentile(row.gpuSplitHeadroom),hostSplitHeadroom:percentile(row.hostSplitHeadroom),
           prompt:percentile(row.prompt),decode:percentile(row.decode),latency:percentile(row.latency),
-          full:row.full/samples,partial:row.partial/samples,unknown:row.unknown/samples,
-          fail:(samples-row.full-row.partial-row.unknown)/samples,
-          fullCI:wilson(row.full,samples),splitCI:wilson(row.partial,samples),
-          fitCI:wilson(row.full+row.partial,samples),
-          fitOrUnknownCI:wilson(row.full+row.partial+row.unknown,samples)
+          full:row.full/samples,partial:row.partial/samples,cpu:row.cpu/samples,unknown:row.unknown/samples,
+          fail:(samples-row.full-row.partial-row.cpu-row.unknown)/samples,
+          fullCI:wilson(row.full,samples),splitCI:wilson(row.partial,samples),cpuCI:wilson(row.cpu,samples),
+          fitCI:wilson(row.full+row.partial+row.cpu,samples),
+          fitOrUnknownCI:wilson(row.full+row.partial+row.cpu+row.unknown,samples)
         }))
       };
     }

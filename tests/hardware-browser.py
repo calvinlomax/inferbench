@@ -84,7 +84,7 @@ try:
     wait_ready()
     initial = evaluate("({state:document.getElementById('state').textContent,metrics:document.querySelectorAll('.metric').length,stylesheetLoaded:document.querySelector('link[rel=stylesheet]').sheet!==null})")
     print(json.dumps({'initial':initial, 'errors':errors}), flush=True)
-    assert initial['state'] == 'Ready' and initial['metrics'] == 8
+    assert initial['state'] == 'Ready' and initial['metrics'] == 4
     assert initial['stylesheetLoaded']
     assert evaluate("getComputedStyle(document.documentElement).colorScheme") == 'dark'
     print(json.dumps({'catalog_count':evaluate('hardwareCatalog.length'), 'catalog_errors':evaluate('HardwareEngine.validateCatalog(hardwareCatalog)')}),flush=True)
@@ -110,8 +110,11 @@ try:
         const hardware=$('machine-title').closest('section').getBoundingClientRect();
         const benchmark=$('telemetry-title').closest('section').getBoundingClientRect();
         const results=$('models-title').closest('section').getBoundingClientRect();
+        window.benchmarkPanelHeight=benchmark.height;
         return Math.abs(hardware.top-benchmark.top)<1 && benchmark.left>=hardware.right &&
-            results.top>=Math.max(hardware.bottom,benchmark.bottom) && $('localDiagnostics').hidden;
+            Math.abs(hardware.height-benchmark.height)<1 &&
+            results.top>=Math.max(hardware.bottom,benchmark.bottom) && !$('localDiagnostics').hidden &&
+            $('trace').getBoundingClientRect().height>0;
     })()""")
     auto_fields = evaluate('hardwareFields.map(id=>$(id).value)')
     evaluate("$('hardwareOpen').focus(); $('hardwareOpen').click()")
@@ -127,10 +130,17 @@ try:
         document.querySelector('#hardwareResults button').click()""")
     assert evaluate("selectedHardware.name.startsWith('Mac mini M4') && hardwareWorkspace.state.items.length===1")
     assert evaluate("$('localDiagnostics').hidden && !$('simulationOptions').hidden && $('simulationDiagnostics').hidden")
+    assert evaluate("""(() => {
+        const hardware=$('machine-title').closest('section').getBoundingClientRect();
+        const benchmark=$('telemetry-title').closest('section').getBoundingClientRect();
+        return hardware.height<benchmark.height && benchmark.height===window.benchmarkPanelHeight && !$('simulationEmpty').hidden;
+    })()""")
     assert evaluate("[...$('rows').rows].every(row=>row.cells[3].textContent==='Not simulated')")
     build = 'qwen2.5:0.5b-instruct-q4_K_M'
     evaluate(f"$('chartBuild').value={json.dumps(build)}; $('simulationSeed').value='42'; $('run').click()")
     wait_ready()
+    assert evaluate("""$('telemetry-title').closest('section').getBoundingClientRect().height===window.benchmarkPanelHeight &&
+        $('simulationEmpty').hidden && !$('simulationDiagnostics').hidden""")
     assert evaluate("""(() => {
         const small=simulationResult.predictions.get('qwen2.5:0.5b-instruct-q4_K_M');
         const giant=simulationResult.predictions.get('deepseek-r1:671b-q4_K_M');
@@ -140,6 +150,23 @@ try:
     })()""")
     assert evaluate("""normalizePrediction({full:0,split:1,fail:0,unknown:0,fullCI:[0,.01],
         splitCI:[.99,1],fitCI:[.99,1],fitOrUnknownCI:[.99,1]}).outcome===1""")
+    assert evaluate("$('simulationMetrics').textContent.includes('CPU · FP32 matmul') && simulationResult.metricEstimates.cpu.attention[1]>0")
+    draws = evaluate("""(async()=>{
+        $('replaySimulation').click();
+        const first=JSON.stringify(simulationResult.liveFrame);
+        const axis=JSON.stringify(simulationResult.axes.get('memory'));
+        await new Promise(resolve=>setTimeout(resolve,260));
+        const varied=first!==JSON.stringify(simulationResult.liveFrame);
+        const fixed=axis===JSON.stringify(simulationResult.axes.get('memory'));
+        const frames=simulationResult.liveFrame.length;
+        const tag=$('chartBuild').value;
+        $('chartBuild').selectedIndex=($('chartBuild').selectedIndex+1)%$('chartBuild').length;
+        $('chartBuild').dispatchEvent(new Event('change'));
+        await new Promise(resolve=>setTimeout(resolve,260));
+        $('chartBuild').value=tag;$('chartBuild').dispatchEvent(new Event('change'));
+        return {varied,fixed,frames,clean:!simulationResult.liveFrame};
+    })()""")
+    assert draws['varied'] and draws['fixed'] and draws['frames'] >= 6 and draws['clean'], draws
     evaluate("window.completedRun=simulationResult; $('query').value='DeepSeek'; $('query').dispatchEvent(new Event('input'))")
     assert evaluate("simulationResult===window.completedRun && $('chartBuild').value===simulationResult.build")
     evaluate("$('query').value=''; $('query').dispatchEvent(new Event('input')); $('run').click()")
@@ -175,14 +202,98 @@ try:
     send('Input.dispatchKeyEvent', {'type':'keyUp','key':'Enter','code':'Enter','windowsVirtualKeyCode':13})
     dialog = evaluate("({open:$('modelDialog').open,width:$('modelDialog').clientWidth,scroll:$('modelDialog').scrollWidth})")
     assert dialog['open'] and dialog['scroll']<=dialog['width']+1, dialog
-    evaluate("$('modelDialog').close(); $('hardwareSelectNew').click(); $('tabCustom').click(); $('addManualHardware').click()")
-    assert evaluate("$('hardwareDialog').open && hardwareWorkspace.state.items.length===1 && $('customItems').children.length===2")
-    evaluate("$('hardwareDialog').close()")
-    assert evaluate("hardwareWorkspace.state.items.length===1 && selectedHardware.name.startsWith('Mac mini M4')")
-    evaluate("$('hardwareSelectNew').click(); $('tabCustom').click(); $('browseComponents').click(); document.querySelector('#hardwareResults button').click()")
-    assert evaluate("$('hardwareDialog').open && hardwareWorkspace.state.items.length===1")
+    evaluate("""$('modelDialog').close(); window.priorSimulation=simulationResult; $('hardwareSelectNew').click();
+        $('addHardwareNode').click(); $('customItems').lastElementChild.querySelectorAll('.hardware-actions button')[1].click()""")
+    assert evaluate("$('hardwareDialog').open && hardwareWorkspace.state.items.length===1 && $('customItems').querySelectorAll('.custom-item').length===2")
+    assert evaluate("$('hardwareDialog').scrollWidth<=$('hardwareDialog').clientWidth+1")
+    evaluate("$('cancelHardware').click()")
+    assert evaluate("hardwareWorkspace.state.items.length===1 && selectedHardware.name.startsWith('Mac mini M4') && simulationResult===priorSimulation")
+    evaluate("""window.setFieldForTest=(input,value)=>{input.value=value;input.dispatchEvent(new Event('input'))};
+        $('hardwareSelectNew').click(); $('addHardwareNode').click();
+        $('customItems').lastElementChild.querySelectorAll('.hardware-actions button')[1].click();
+        window.manualCard=$('customItems').lastElementChild.querySelector('.custom-item');
+        const edit=(key,value)=>setFieldForTest(manualCard.querySelector('[data-field="'+key+'"]'),value);
+        edit('name','Demo CPU');edit('kind','cpu');edit('quantity','0');
+    """)
+    assert evaluate("$('applyHardware').disabled && manualCard.querySelector('[data-field=quantity]').getAttribute('aria-invalid')==='true'")
+    evaluate("""setFieldForTest(manualCard.querySelector('[data-field=quantity]'),'1');
+        setFieldForTest(manualCard.querySelector('[data-field=hostMemoryGB]'),'32');
+        setFieldForTest(manualCard.querySelector('[data-field=cpuCores]'),'8');
+        $('targetNode').value='node-2'; $('targetNode').dispatchEvent(new Event('change'));
+        $('linkFrom').value='node-1'; $('linkTo').value='node-2'; $('linkScope').value='within-node'; $('addLink').click()
+    """)
+    assert evaluate("$('linkError').textContent.includes('same node') && selectedHardware.targetNode==='node-1'")
+    evaluate("""$('linkScope').value='between-nodes'; $('linkBandwidth').value='20'; $('addLink').click();
+        $('customItems').lastElementChild.querySelector('.hardware-actions button').click();
+        $('hardwareSearch').value='RTX 5070 Ti'; $('hardwareSearch').dispatchEvent(new Event('input'));
+        $('hardwareQuantity').value='2'; $('hardwareResults').querySelector('button').click();
+        $('backToDraft').click()
+    """)
+    assert evaluate("$('hardwareDialog').open && hardwareWorkspace.state.items.length===1 && $('targetAccelerator').options.length===3")
+    chosen = evaluate("$('targetAccelerator').options[2].value")
+    evaluate(f"$('targetAccelerator').value={json.dumps(chosen)}; $('targetAccelerator').dispatchEvent(new Event('change'))")
+    exported = evaluate("""(async()=>{
+        let blob;
+        const saveURL=URL.createObjectURL, click=HTMLAnchorElement.prototype.click;
+        try{
+          URL.createObjectURL=value=>{blob=value;return 'blob:local-test';};
+          HTMLAnchorElement.prototype.click=function(){};
+          $('exportHardware').click();
+        } finally{URL.createObjectURL=saveURL;HTMLAnchorElement.prototype.click=click;}
+        const data=await blob.text();
+        window.builderJSON=data;
+        return JSON.parse(data);
+    })()""")
+    assert exported['version']==1 and exported['target']=={'node':'node-2','accelerator':chosen} and len(exported['links'])==1
     evaluate("$('applyHardware').click()")
-    assert evaluate("!$('hardwareDialog').open && selectedHardware.name==='Custom hardware' && hardwareWorkspace.state.items.length===2")
+    assert evaluate("""!$('hardwareDialog').open && selectedHardware.name==='Custom hardware' &&
+        selectedHardware.targetNode==='node-2' && hardwareWorkspace.state.items.length===3 && !simulationResult &&
+        selectedHardware.vram===HardwareEngine.gbToGiB(HardwareEngine.resolve(hardwareWorkspace.state.items[2],hardwareWorkspace.byId).gpuMemoryGB)""")
+    evaluate("$('run').click()")
+    wait_ready()
+    assert evaluate("""simulationResult.workloadInput.hardware.targetId===selectedHardware.targetId &&
+        simulationResult.workloadInput.hardware.vram===selectedHardware.vram &&
+        nativeProfile().budgets.gpu<selectedHardware.vram""")
+    evaluate("""$('hardwareSelectNew').click();
+        const gpu=hardwareWorkspace.state.items[2].instanceId;
+        const move=$('customItems').querySelector('[data-component="'+gpu+'"] select');
+        move.value='node-1';move.dispatchEvent(new Event('change'));
+        window.movedDraftTarget=$('targetNode').value;
+        $('cancelHardware').click()""")
+    assert evaluate("""window.movedDraftTarget==='node-1' && hardwareWorkspace.state.items[2].node==='node-2' &&
+        simulationResult.workloadInput.hardware.targetNode==='node-2'""")
+    evaluate("""$('hardwareSelectNew').click();
+        const transfer=new DataTransfer();
+        transfer.items.add(new File([window.builderJSON],'inferbench-hardware.json',{type:'application/json'}));
+        $('importHardware').files=transfer.files;$('importHardware').dispatchEvent(new Event('change'))""")
+    assert evaluate("""(async()=>{
+        for(let i=0;i<30&&!$('hardwareModalStatus').textContent.includes('Imported');i++)
+            await new Promise(resolve=>setTimeout(resolve,20));
+        return $('hardwareModalStatus').textContent.includes('Imported')&&
+          $('targetAccelerator').value===JSON.parse(window.builderJSON).target.accelerator;
+    })()""")
+    evaluate("""$('targetAccelerator').selectedIndex=0;$('targetAccelerator').dispatchEvent(new Event('change'));
+        $('applyHardware').click();
+        $('query').value='';$('query').dispatchEvent(new Event('input'));
+        $('run').click()""")
+    wait_ready()
+    assert evaluate("""selectedHardware.mode==='cpu' && simulationResult.metricEstimates.cpu.matmul[1]>0 &&
+        simulationResult.predictions.get('qwen2.5:0.5b-instruct-q4_K_M').cpu>.95 &&
+        Array.from($('rows').rows).some(row=>row.cells[3].textContent.includes('CPU-only Fit'))""")
+    evaluate("""(()=>{
+        $('hardwareSelectNew').click();
+        const legacy=JSON.parse(window.builderJSON);delete legacy.nodes;delete legacy.target;
+        const transfer=new DataTransfer();
+        transfer.items.add(new File([JSON.stringify(legacy)],'legacy.json',{type:'application/json'}));
+        $('importHardware').files=transfer.files;$('importHardware').dispatchEvent(new Event('change'));
+    })()""")
+    assert evaluate("""(async()=>{
+        for(let i=0;i<30&&!$('hardwareModalStatus').textContent.includes('Imported');i++)
+            await new Promise(resolve=>setTimeout(resolve,20));
+        return $('hardwareModalStatus').textContent.includes('Imported')&&
+            !$('applyHardware').disabled&&selectedHardware.mode==='cpu';
+    })()""")
+    evaluate("$('cancelHardware').click()")
     viewport(780,936)
     assert evaluate("document.body.style.zoom='2'; document.documentElement.scrollWidth<=780")
     evaluate("document.body.style.zoom=''; $('redetect').click()")

@@ -96,7 +96,7 @@ try:
         assert not errors, errors
         print('PASS: deployed page loads its catalog and renders model rows', flush=True)
         sys.exit(0)
-    assert initial['metrics'] == 8
+    assert initial['metrics'] == 4
     cases=Path(__file__).with_name('memory-cases.js').read_text()
     print(json.dumps({'memory_tests':evaluate(cases)}), flush=True)
     assert evaluate("document.getElementById('advancedDialog').open") is False
@@ -106,9 +106,22 @@ try:
     evaluate("document.querySelector('#rows button').click()")
     assert evaluate("document.getElementById('modelDialog').open && document.getElementById('modelDetail').textContent.includes('working set') && !!$('modelDetail').querySelector('a')")
     evaluate("document.getElementById('modelDialog').close()")
+    evaluate("$('memoryUnit').value='GiB'; $('memoryUnit').dispatchEvent(new Event('change'))")
+    assert evaluate("localMemoryScale.maxMiB/1024>=1.6")
+    evaluate("$('memoryUnit').value='MiB'; $('memoryUnit').dispatchEvent(new Event('change'))")
+    assert evaluate("localMemoryScale.maxMiB>=160")
     started=time.monotonic()
+    panel_height=evaluate("$('telemetry-title').closest('section').getBoundingClientRect().height")
     evaluate("document.getElementById('run').click()")
+    assert evaluate("$('telemetry-title').closest('section').getBoundingClientRect().height")==panel_height
+    assert evaluate("""(() => {
+        const scale=localMemoryScale;
+        $('memoryUnit').value='GiB'; $('memoryUnit').dispatchEvent(new Event('change'));
+        $('memoryUnit').value='MiB';
+        return $('memoryUnit').disabled&&$('traceUnit').disabled&&scale===localMemoryScale;
+    })()""")
     wait_ready()
+    assert evaluate("$('telemetry-title').closest('section').getBoundingClientRect().height")==panel_height
     assert time.monotonic()-started>=30, "benchmark finished before 30 seconds"
     finished = evaluate("({state:document.getElementById('state').textContent,stage:document.getElementById('stage').textContent,rows:document.querySelectorAll('#rows tr').length,cpu:[...document.querySelectorAll('[id^=\"cpu-\"]')].map(e=>e.textContent),gpu:[...document.querySelectorAll('[id^=\"gpu-\"]')].map(e=>e.textContent)})")
     print(json.dumps({'finished':finished, 'errors':errors}), flush=True)

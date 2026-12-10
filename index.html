@@ -8,17 +8,18 @@
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<header class="wrap top"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>InferBench</div><small>Offline · No model downloads</small></header>
+<header class="wrap top"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>InferBench</div><small>Created by Calvin Lomax</small></header>
 <main class="wrap">
 <section class="hero" aria-labelledby="title">
 <div><h1 id="title">Which models fit?</h1><p>Check memory fit for open-weight models, then benchmark for speed evidence.</p></div>
 </section>
 <div class="layout">
-<section class="panel" aria-labelledby="machine-title">
+<section class="panel hardware-panel" aria-labelledby="machine-title">
 <h2 id="machine-title">Hardware and memory</h2>
 <div class="hardware-mode" role="group" aria-label="Hardware source"><button class="button" id="redetect" type="button" aria-pressed="true">This device</button><button class="button" id="hardwareOpen" type="button" aria-pressed="false" aria-haspopup="dialog">Selected hardware</button></div>
 <dl class="hardware">
 <div><dt>Device</dt><dd id="deviceInfo">Detecting…</dd></div>
+<div id="activeTargetRow" hidden><dt>Target</dt><dd id="activeTarget"></dd></div>
 <div><dt>CPU</dt><dd id="cpuInfo">Detecting…</dd></div>
 <div><dt>GPU</dt><dd id="gpuInfo">Detecting…</dd></div>
 <div><dt>RAM</dt><dd id="ramInfo">Detecting…</dd></div>
@@ -43,6 +44,7 @@
 <div class="head"><div><h2 id="telemetry-title">Live Benchmark – Local device</h2><small id="telemetrySource">Measured on this browser tab</small></div><span class="state" id="state">Detecting hardware</span></div>
 <progress id="progress" value="0" max="1" aria-label="Benchmark progress"></progress>
 <p class="stage" id="stage" role="status">Detecting local hardware…</p>
+<div class="diagnostics-body" tabindex="0" role="region" aria-label="Benchmark charts and metrics">
 <div id="localDiagnostics" hidden>
 <div class="trace">
 <div class="trace-controls"><div class="legend" id="traceLegend"><button type="button" data-series="cpu" style="--color:#ab91ff" aria-pressed="true">CPU worker activity</button><button type="button" data-series="gpu" style="--color:#37e0bd" aria-pressed="true">GPU command activity</button><button type="button" data-series="mem" style="--color:#ffb45c" aria-pressed="true">App tensor buffers</button></div><button class="button" id="pause" type="button" aria-pressed="false" title="Sampling continues while the view is frozen">Freeze view</button><button class="button" id="resetGraph" type="button">Clear chart</button><button class="button trace-settings" id="traceSettings" type="button" aria-label="Graph settings" aria-haspopup="dialog">⚙</button></div>
@@ -58,12 +60,15 @@
 <div id="simulationOptions" hidden class="simulation-options"><label>Chart model / build<select id="chartBuild"></select></label>
 <label>Replay seed <input id="simulationSeed" type="number" min="0" max="4294967295" step="1" placeholder="Random seed each run"></label>
 <p class="hint" id="simulationRunSeed"></p></div>
+<div class="trace simulation-empty" id="simulationEmpty" hidden>Run a simulation to see the context chart and estimates.</div>
 <div id="simulationDiagnostics" hidden>
 <p class="hint" id="simulationEvidence"></p>
-<div class="trace"><div class="trace-controls"><label>Chart view<select id="simulationView"><option value="memory">Memory demand</option><option value="headroom">GPU headroom</option><option value="split">Partial-offload headroom</option><option value="prompt">Prefill speed</option><option value="decode">Decode speed</option><option value="latency">Decode latency</option><option value="fit">Fit probability</option></select></label><button class="button" id="replaySimulation" type="button">Replay sampled runs</button></div>
+<div class="trace"><div class="trace-controls"><label>Chart view<select id="simulationView"><option value="memory">Memory demand</option><option value="headroom">GPU headroom</option><option value="split">Partial-offload headroom</option><option value="prompt">Prefill speed</option><option value="decode">Decode speed</option><option value="latency">Decode latency</option><option value="fit">Fit probability</option></select></label><button class="button" id="replaySimulation" type="button">Show live draws</button></div>
 <div class="chart-wrap"><canvas id="workloadChart" role="img" aria-label="Simulated workload predictions by context length"></canvas></div><p class="hint" id="simulationLegend"></p><p class="hint" id="replayReading"></p></div>
 <details><summary>Chart data by context</summary><div id="simulationData"></div></details>
+<details><summary>Estimated CPU and accelerator throughput</summary><p id="simulationMetricEvidence" class="hint"></p><dl id="simulationMetrics" class="hardware"></dl></details>
 <details id="simulationConditions" hidden><summary>Sampled conditions</summary><p class="hint">Median and central 90% interval for each modeled condition.</p><dl id="simulationConditionValues" class="hardware"></dl></details>
+</div>
 </div>
 </section>
 </div>
@@ -110,7 +115,7 @@
 <p>Windows: Task Manager → Performance → GPU shows dedicated capacity; Memory shows installed and available RAM. Linux: use nvidia-smi or your GPU vendor utility and free -h. macOS: About This Mac shows installed RAM; a native Metal tool can report MTLDevice.recommendedMaxWorkingSetSize in bytes (divide by 1,073,741,824 for GiB). This is a working-set recommendation, not dedicated VRAM.</p></details>
 <p class="hint" id="budgetNote"></p><p class="hint" id="backend"></p>
 </dialog>
-<dialog id="hardwareDialog" aria-labelledby="hardwareTitle"><div class="hardware-dialog-bar"><h2 id="hardwareTitle">Hardware configuration</h2><button class="button" type="button" data-close="hardwareDialog">Close</button></div><div class="hardware-dialog-body">
+<dialog id="hardwareDialog" aria-labelledby="hardwareTitle"><div class="hardware-dialog-bar"><h2 id="hardwareTitle">Hardware configuration</h2><button class="button" id="cancelHardware" type="button" data-close="hardwareDialog">Cancel</button></div><div class="hardware-dialog-body">
 <div class="hardware-tabs" role="group" aria-label="Hardware picker mode"><button class="button" id="tabCatalog" aria-pressed="true" type="button">Pick one device</button><button class="button" id="tabCustom" aria-pressed="false" type="button">Build a configuration</button></div>
 <section id="catalogPanel" aria-label="Hardware catalog"><button class="button" id="backToDraft" type="button" hidden>View pending configuration</button><div class="hardware-catalog-toolbar"><label class="wide">Search hardware<input id="hardwareSearch" type="search" placeholder="Model, chip, memory, architecture or alias"></label><button class="button" id="filtersOpen" type="button" aria-expanded="false" aria-controls="hardwareFilters">Filters</button></div><div class="controls hardware-filters" id="hardwareFilters" hidden>
 <label>Manufacturer<select id="hardwareVendor"></select></label><label>Category<select id="hardwareCategory"></select></label>
@@ -121,10 +126,18 @@
 <label>Processor / Accelerator<select id="hardwareProcessor"></select></label><label>Memory Configuration<select id="hardwareMemory"></select></label>
 <label>Sort by<select id="hardwareSort"><option value="">Catalog order</option><option value="memory">Minimum memory (GB)</option><option value="bandwidth">Minimum bandwidth (GB/s)</option><option value="precision">Precision</option><option value="memoryConfiguration">Memory Configuration</option><option value="processor">Processor / Accelerator</option><option value="runtime">Potential runtime family</option><option value="manufacturer">Manufacturer</option><option value="category">Category</option><option value="family">Product Family</option><option value="year">Release year</option><option value="generation">Generation</option></select></label>
 <label>Order<select id="hardwareSortDirection"><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-<label>Quantity<input id="hardwareQuantity" type="number" min="1" max="128" value="1"></label><label>Node ID<input id="hardwareNode" type="text" value="node-1"></label>
+<label>Quantity<input id="hardwareQuantity" type="number" min="1" max="128" value="1"></label>
 </div><p id="hardwareCount" class="hint"></p><div id="hardwareResults" class="hardware-results"></div></section>
-<section id="customPanel" aria-label="Pending hardware configuration" hidden><h3>Pending configuration</h3><div class="hardware-actions"><button class="button" id="browseComponents" type="button">Browse components</button><button class="button" id="addManualHardware" type="button">Add manual device or system</button><button class="button" id="duplicateHardware" type="button">Duplicate configuration</button><button class="button" id="saveHardware" type="button">Save</button><button class="button" id="loadHardware" type="button">Load saved</button><button class="button" id="exportHardware" type="button">Export JSON</button><button class="button" id="chooseImport" type="button">Import JSON</button><input id="importHardware" type="file" accept="application/json,.json" hidden></div>
-<div id="customItems"></div><fieldset><legend>Connections between nodes</legend><div class="controls"><label>From node<input id="linkFrom" placeholder="node-1"></label><label>To node<input id="linkTo" placeholder="node-2"></label><label>Connection level<select id="linkScope"><option value="within-node">Within node</option><option value="between-nodes">Between nodes</option><option value="rack">Rack infrastructure</option></select></label><label>Interface<select id="linkType"><option>Ethernet</option><option>InfiniBand</option><option>NVLink</option><option>NVLink-C2C</option><option>PCIe</option><option>Thunderbolt</option><option>Other</option></select></label><label>Verified bandwidth (GB/s)<input id="linkBandwidth" type="number" min="0" step="any" placeholder="Unknown"></label></div><button class="button" id="addLink" type="button">Add connection</button><div id="linkList"></div></fieldset></section>
+<section id="customPanel" aria-label="Pending hardware configuration" hidden>
+<div class="builder-target">
+<h3>Estimation target</h3>
+<div class="controls"><label>Target node<select id="targetNode"></select></label><label>Target accelerator<select id="targetAccelerator"></select></label></div>
+<p class="hint" id="draftTargetSummary"></p>
+</div>
+<div class="hardware-actions"><button class="button" id="addHardwareNode" type="button">Add node</button><button class="button" id="duplicateHardware" type="button">Duplicate configuration</button><button class="button" id="saveHardware" type="button">Save draft</button><button class="button" id="loadHardware" type="button">Load saved</button><button class="button" id="exportHardware" type="button">Export draft JSON</button><button class="button" id="chooseImport" type="button">Import JSON</button><input id="importHardware" type="file" accept="application/json,.json" hidden></div>
+<div id="customItems"></div>
+<fieldset><legend>Connections</legend><p class="hint">A verified within-node host link can inform discrete GPU offload. Inter-node links describe inventory.</p><div class="controls"><label>From node<select id="linkFrom"></select></label><label>To node<select id="linkTo"></select></label><label>Connection level<select id="linkScope"><option value="within-node">Within node</option><option value="between-nodes">Between nodes</option><option value="rack">Rack infrastructure</option></select></label><label>Interface<select id="linkType"><option>PCIe</option><option>NVLink-C2C</option><option>Ethernet</option><option>InfiniBand</option><option>NVLink</option><option>Thunderbolt</option><option>Other</option></select></label><label>Verified bandwidth (GB/s)<input id="linkBandwidth" type="number" min="0" step="any" placeholder="Unknown"></label></div><button class="button" id="addLink" type="button">Add connection</button><p class="hint field-error" id="linkError" role="status"></p><div id="linkList"></div></fieldset>
+</section>
 </div><div class="hardware-dialog-footer"><p id="hardwareModalStatus" role="status"></p><button class="button primary" id="applyHardware" type="button" hidden>Apply configuration</button></div></dialog>
 <dialog id="hardwareSummaryDialog" aria-labelledby="hardwareSummaryTitle"><div class="dialog-head"><h2 id="hardwareSummaryTitle">Hardware summary</h2><button class="button" type="button" data-close="hardwareSummaryDialog">Close</button></div><div id="hardwareSummary" class="hardware-summary" aria-live="polite"></div></dialog>
 <dialog id="modelDialog" aria-labelledby="modelTitle"><div class="dialog-head"><h2 id="modelTitle">Model details</h2><button class="button" type="button" data-close="modelDialog">Close</button></div><div id="modelDetail"></div></dialog>

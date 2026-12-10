@@ -46,7 +46,7 @@ const HardwareEngine=(()=>{
     return arch==='arm'?'Local ARM device':arch==='x86'?'Local x86 device':'Local device';
   }
   function normalize(raw){
-    const architecture=raw.memoryArchitecture|| (raw.unifiedMemoryGB!==null?'shared':raw.gpuMemoryGB!==null?'dedicated':'unknown');
+    const architecture=raw.memoryArchitecture||(raw.unifiedMemoryGB!=null?'shared':raw.gpuMemoryGB!=null?'dedicated':'unknown');
     return {...raw,shortName:shortName(raw),memoryArchitecture:architecture,category:raw.kind||'unknown',generation:raw.year?String(raw.year):'Unknown',
       sources:raw.sources||[],gpuDevices:raw.gpuCount||0};
   }
@@ -67,29 +67,42 @@ const HardwareEngine=(()=>{
       quantity,override:{},manual:record?null:{name:'Manual hardware',vendor:'Manual',kind:'component',memoryArchitecture:'unknown',hostMemoryGB:null,unifiedMemoryGB:null,gpuMemoryGB:null,gpuBandwidthGBs:null,unifiedBandwidthGBs:null,compute:[],sources:[]}};
   }
   function resolve(item,byId){const base=item.manual||byId.get(item.catalogId);return base?normalize({...base,...item.override}):null;}
-  function aggregate(items,byId,links=[]){
-    const nodes=new Map(),warnings=[],devices=[],compute=new Map();
-    let power=0,cost=0,powerKnown=true,costKnown=true;
+  const isSystem = record => ['system','platform','rack'].includes(record.kind);
+  const cpuTargetId = node => JSON.stringify(['cpu',node]);
+  function aggregate(items,byId,links=[],declaredNodes=[]){
+    const emptyNode=id=>({id,hostGB:0,unifiedGB:0,hostKnown:true,unifiedKnown:true,devices:[],members:[],pools:[]});
+    const nodes=new Map(declaredNodes.map(id=>[id,emptyNode(id)])),warnings=[],devices=[],compute=new Map();
+    let power=0,cost=0,powerKnown=true,costKnown=true,discreteMemory=0,discreteKnown=true;
     for(const item of items){
       const r=resolve(item,byId),q=Number(item.quantity);
       if(!r||!Number.isInteger(q)||q<1||q>128){warnings.push('Unresolved item or invalid quantity');continue;}
       for(let i=0;i<q;i++){
-        const nodeId=q>1&&['system','platform','rack'].includes(r.kind)?item.node+'-'+(i+1):item.node;
-        const node=nodes.get(nodeId)||{id:nodeId,hostGB:0,unifiedGB:0,hostKnown:true,unifiedKnown:true,devices:[]};
+        const nodeId=q>1&&isSystem(r)?item.node+'-'+(i+1):item.node;
+        const node=nodes.get(nodeId)||emptyNode(nodeId);
+        const member={item,record:r,copy:i};
+        node.members.push(member);
         const unified=r.unifiedMemoryGB??(r.memoryArchitecture==='shared'?r.hostMemoryGB:null);
         if(unified==null){
           if(r.memoryArchitecture==='shared'&&r.kind==='system')node.unifiedKnown=false;
           if(r.hostMemoryGB==null&&['system','platform','rack','ram'].includes(r.kind))node.hostKnown=false;
-        } else node.unifiedGB+=unified;
+        } else {
+          node.unifiedGB+=unified;
+          node.pools.push({...member,memoryGB:unified});
+        }
         if(r.hostMemoryGB!=null&&r.memoryArchitecture!=='shared')node.hostGB+=r.hostMemoryGB;
-        const gpuCount=r.gpuCount|| (r.gpuMemoryGB!==null?1:0);
+        const gpuCount=r.gpuCount??(r.gpuMemoryGB!=null?1:0);
+        if(r.memoryArchitecture!=='shared'&&(gpuCount||['gpu','accelerator','npu'].includes(r.kind))){
+          if(r.gpuMemoryGB==null)discreteKnown=false;
+          else discreteMemory+=r.gpuMemoryGB*(r.memoryScope?.startsWith('aggregate')?1:gpuCount);
+        }
         // Aggregate platform fields are disaggregated only when explicitly marked aggregate.
         for(let j=0;j<gpuCount;j++){
           const aggregateScope=r.memoryScope?.startsWith('aggregate');
-          const mem=r.gpuMemoryGB===null?null:r.gpuMemoryGB/(aggregateScope?gpuCount:1);
+          const mem=r.memoryScope==='aggregate-rounded'||r.gpuMemoryGB==null?null:r.gpuMemoryGB/(aggregateScope?gpuCount:1);
           const bandwidth=r.gpuBandwidthGBs??(r.memoryArchitecture==='shared'?r.unifiedBandwidthGBs:null);
           const bw=bandwidth==null?null:bandwidth/(r.bandwidthScope?.startsWith('aggregate')?gpuCount:1);
-          const d={name:r.name,node:nodeId,memoryGB:mem,bandwidthGBs:bw,architecture:r.memoryArchitecture,sourceId:r.id};
+          const d={id:JSON.stringify(['device',item.instanceId,i,j]),name:r.name,node:nodeId,memoryGB:mem,
+            bandwidthGBs:bw,architecture:r.memoryArchitecture,sourceId:r.id,member,index:j,gpuCount};
           node.devices.push(d);devices.push(d);
         }
         for(const c of r.compute||[]){const key=c.precision+' / '+c.sparsity;compute.set(key,(compute.get(key)||0)+c.tflops);}
@@ -104,9 +117,45 @@ const HardwareEngine=(()=>{
     return {nodes:perNode,devices,deviceCount:devices.length,nodeCount:perNode.length,
       physicalHostGB:perNode.every(n=>n.hostKnown)?perNode.reduce((a,n)=>a+n.hostGB,0):null,
       physicalUnifiedGB:perNode.every(n=>n.unifiedKnown)?perNode.reduce((a,n)=>a+n.unifiedGB,0):null,
-      dedicatedAggregateGB:devices.every(d=>d.memoryGB!==null)?devices.reduce((a,d)=>a+(d.architecture==='dedicated'?d.memoryGB:0),0):null,
+      dedicatedAggregateGB:discreteKnown?discreteMemory:null,
       bandwidthAggregateGBs:devices.every(d=>d.bandwidthGBs!==null)?devices.reduce((a,d)=>a+d.bandwidthGBs,0):null,
       compute:[...compute].map(([label,tflops])=>({label,tflops})),powerW:powerKnown?power:null,costUSD:costKnown?cost:null,warnings};
+  }
+  function targets(inventory) {
+    return inventory.nodes.filter(node=>node.members.length).flatMap(node=>{
+      const devices=[...node.devices];
+      for(const member of node.members){
+        const r=member.record;
+        if(r.gpuCount!==0&&!devices.some(device=>device.member===member)&&
+          (['gpu','accelerator','npu'].includes(r.kind)||r.memoryArchitecture==='shared'&&isSystem(r))){
+          devices.push({id:JSON.stringify(['device',member.item.instanceId,member.copy,0]),member,
+            name:r.name,index:0,gpuCount:1,architecture:r.memoryArchitecture,memoryGB:null,
+            bandwidthGBs:r.gpuBandwidthGBs??r.unifiedBandwidthGBs??null});
+        }
+      }
+      return [{id:cpuTargetId(node.id),node,device:null,label:'CPU only'},
+        ...devices.map(device=>({id:device.id,node,device,
+          label:device.name+(device.gpuCount>1?' · accelerator '+(device.index+1):'')+
+            (device.member.item.quantity>1?' · unit '+(device.member.copy+1):'')}))];
+    });
+  }
+  function hostPool(node,device=null) {
+    const hosts=node.members.filter(({record})=>isSystem(record)&&record.kind!=='platform');
+    const modules=node.members.filter(({record})=>record.kind==='ram');
+    if(hosts.some(({record})=>record.kind==='rack')||hosts.length>1&&device?.architecture!=='shared')
+      return {gb:null,members:[]};
+    if(device?.architecture==='shared'){
+      const pool=node.pools.find(pool=>pool.item===device.member.item&&pool.copy===device.member.copy);
+      if(pool) return {gb:pool.memoryGB,members:[pool]};
+      // A barebone or integrated accelerator can use explicitly installed RAM.
+      if(hosts.length>1)return {gb:null,members:[]};
+    }
+    if(modules.length) return {gb:modules.every(({record})=>record.hostMemoryGB!=null)?
+      modules.reduce((sum,{record})=>sum+record.hostMemoryGB,0):null,members:modules};
+    const installed=node.members.filter(({record})=>record.memoryArchitecture!=='shared'&&record.hostMemoryGB!=null);
+    if(installed.length===1)return {gb:installed[0].record.hostMemoryGB,members:installed};
+    if(!installed.length&&node.pools.length===1)return {gb:node.pools[0].memoryGB,members:node.pools};
+    return {gb:null,members:[]};
   }
   function compatibility(items,byId,links=[]){
     const records=items.map(i=>resolve(i,byId)).filter(Boolean),vendors=new Set(records.map(r=>r.vendor));
@@ -143,5 +192,5 @@ const HardwareEngine=(()=>{
     const biggest=fits.sort((a,b)=>b.entry[4]-a.entry[4])[0];
     return {fullFits:fits.length,maxModel:biggest?.entry[0]||null,quantizations:[...new Set(fits.map(x=>x.entry[2]))]};
   }
-  return {gbToGiB,shortName,identify,normalize,validateCatalog,createItem,resolve,aggregate,compatibility,modelFit,catalogReport};
+  return {gbToGiB,shortName,identify,normalize,validateCatalog,createItem,resolve,aggregate,targets,hostPool,compatibility,modelFit,catalogReport};
 })();

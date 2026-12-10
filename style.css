@@ -242,11 +242,30 @@ button:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; }
 /* ---------- Layout and panels ---------- */
 
 .layout {
+  --benchmark-panel-height: 45.75rem;
   display: grid;
   grid-template-columns: minmax(18rem, 0.85fr) minmax(0, 1.75fr);
   gap: 1rem;
   margin-block: 1.25rem;
   align-items: start;
+}
+.diagnostics {
+  block-size: var(--benchmark-panel-height);
+  display: flex;
+  flex-direction: column;
+}
+.diagnostics > .head, .diagnostics > progress, .diagnostics > .stage { flex-shrink: 0; }
+.diagnostics-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.simulation-empty {
+  min-block-size: 240px;
+  display: grid;
+  place-items: center;
+  text-align: center;
 }
 
 .panel {
@@ -400,7 +419,7 @@ progress::-moz-progress-bar { background: var(--primary); border-radius: 999px; 
   justify-content: space-between;
   gap: 0.5rem;
 }
-.trace-settings { margin-left: auto; min-width: 2.4rem; padding-inline: .55rem; font-size: 1.05rem; }
+.trace-settings { margin-left: auto; min-width: 2.4rem; padding-inline: .55rem; font-size: 2.1rem; line-height: 1; }
 
 .trace-controls label {
   display: flex;
@@ -494,10 +513,8 @@ canvas {
 
 /* ---------- Metrics ---------- */
 
-.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; margin-top: 0.6rem; }
-.metrics section { min-width: 0; }
-.metrics h4 { margin-bottom: .35rem; }
-.metrics .metric + .metric { margin-top: .3rem; }
+.metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.6rem; margin-top: 0.6rem; }
+.metric-reading { margin-top: .3rem; }
 
 .metric {
   padding: 0.6rem 0.7rem;
@@ -687,12 +704,32 @@ dialog[open] { animation: pop 0.16s ease-out; }
 .hardware-summary:empty { display: none; }
 .custom-item .controls { margin: 0.5rem 0; }
 #customItems { display: grid; gap: 0.5rem; }
+.builder-target, .builder-node {
+  padding: .75rem;
+  margin-bottom: .6rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.builder-target .controls { margin-top: .55rem; }
+.builder-node h4, .custom-item h4 { overflow-wrap: anywhere; margin-bottom: .45rem; }
+.builder-node .custom-item + .custom-item { margin-top: .55rem; }
+.component-actions label { flex: 1 1 10rem; min-width: 0; }
+.component-actions { align-items: end; margin-bottom: .5rem; }
+.builder-link { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .5rem; }
+.builder-link span { overflow-wrap: anywhere; }
+.field-error { color: var(--danger); }
+.controls [aria-invalid="true"] { border-color: var(--danger); }
+#simulationMetrics div { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 #hardwareDialog fieldset { margin: 0.75rem 0; }
 
 /* ---------- Responsive ---------- */
 
 @media (min-width: 951px) {
   .layout > .panel:first-child { position: sticky; top: 1rem; }
+  .hardware-panel:has(#redetect[aria-pressed="true"]) { min-block-size: var(--benchmark-panel-height); }
+  .hardware-panel > .controls { gap: .45rem .6rem; }
+  .hardware-panel > .controls > .wide { grid-column: auto; }
 }
 
 @media (max-width: 950px) {

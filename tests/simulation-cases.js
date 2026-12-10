@@ -28,6 +28,9 @@
   assert(unknown.rows[0].rates[1]===null,'missing bandwidth leaves throughput unavailable');
   const absent=run({hardware:{mode:'dedicated'},models:[model]});
   assert(absent.rows[0].unknown===1&&simulationEngine.classify(absent.rows[0])===2,'missing capacity stays unresolved');
+  const inventoryOnly=run({hardware:{mode:'cpu',hasCPU:false,ram:null},models:[model]});
+  assert(inventoryOnly.rows[0].unknown===1&&inventoryOnly.metrics.cpu.matmul[1]===null,
+    'inventory without a CPU or host RAM does not yield a fabricated CPU result');
   const dedicated=run({hardware:{mode:'dedicated',vram:4,ram:16,gpuBandwidth:100,cpuBandwidth:40},
     models:[{...model,weights:8,workingWeights:8}]});
   assert(dedicated.rows[0].split>0&&dedicated.rows[0].rates[1]===null,'discrete split needs a link for throughput');

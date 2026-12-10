@@ -16,7 +16,10 @@ const NativeMemory = (() => {
   }
   function placement(entry,p,tokens=p.tokens) {
     const m=demand(entry,tokens,p.sequences,p.overhead), b=p.budgets;
-    if(b.gpu===null) return {kind:'unknown',m};
+    if(p.mode==='cpu')return {kind:b.host===null?'unknown':m.workset<=b.host?'cpu':'exceeds',m,host:m.workset};
+    const cpuFallback=kind=>p.cpuKnown&&b.host!==null&&m.workset<=b.host
+      ?{kind:'cpu',m,host:m.workset}:{kind,m};
+    if(b.gpu===null) return cpuFallback('unknown');
     if(m.workset<=b.gpu) return {kind:'full',m,gpu:m.workset,host:0};
     if(p.mode==='dedicated' && b.host!==null) {
       const layers=entry[6][0];
@@ -36,12 +39,12 @@ const NativeMemory = (() => {
       }
     }
     if(p.mode==='dedicated' && b.host===null) return {kind:'unknown',m};
-    return {kind:'exceeds',m};
+    return cpuFallback('exceeds');
   }
   function assess(entry,p) {
     const result=placement(entry,p);
     let lo=0,hi=p.tokens;
-    while(lo<hi) {const mid=Math.ceil((lo+hi)/2);const k=placement(entry,p,mid).kind;if(k==='full'||k==='split')lo=mid;else hi=mid-1;}
+    while(lo<hi) {const mid=Math.ceil((lo+hi)/2);const k=placement(entry,p,mid).kind;if(k==='full'||k==='split'||k==='cpu')lo=mid;else hi=mid-1;}
     return {...result,maxContext:lo};
   }
   return {demand,budgets,placement,assess};
