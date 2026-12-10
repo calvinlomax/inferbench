@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from csv_check import capture_csv
 
 profile = tempfile.mkdtemp(prefix='inferbench-browser-')
 chrome_in, write_in = os.pipe()
@@ -150,6 +151,19 @@ try:
     })()""")
     assert evaluate("""normalizePrediction({full:0,split:1,fail:0,unknown:0,fullCI:[0,.01],
         splitCI:[.99,1],fitCI:[.99,1],fitOrUnknownCI:[.99,1]}).outcome===1""")
+    filename, simulation_csv = capture_csv(evaluate, 'exportBenchmark')
+    assert filename == 'inferbench-benchmark.csv'
+    assert {row['source'] for row in simulation_csv} == {'simulation'}
+    assert {row['chart_build'] for row in simulation_csv} == {build}
+    assert {row['simulation_seed'] for row in simulation_csv} == {'42'}
+    assert {row['record'] for row in simulation_csv} == {'summary', 'sampled_condition', 'context_sweep'}
+    assert any(row['record']=='context_sweep' and row['context_tokens']=='4096' and
+        row['metric']=='Decode speed' and float(row['lower'])<=float(row['value'])<=float(row['upper'])
+        for row in simulation_csv)
+    _, fit_csv = capture_csv(evaluate, 'exportModelFit')
+    small_fit = next(row for row in fit_csv if row['build'] == build)
+    assert float(small_fit['simulated_full_gpu_probability']) > .95
+    assert small_fit['simulation_seed'] == '42'
     assert evaluate("$('simulationMetrics').textContent.includes('CPU · FP32 matmul') && simulationResult.metricEstimates.cpu.attention[1]>0")
     draws = evaluate("""(async()=>{
         $('replaySimulation').click();

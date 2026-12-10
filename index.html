@@ -41,7 +41,7 @@
 <div class="actions run-actions"><button class="button primary" id="run" disabled>Run local benchmark</button><button class="button" id="stop" disabled hidden>Stop</button></div>
 </section>
 <section class="panel diagnostics" aria-labelledby="telemetry-title">
-<div class="head"><div><h2 id="telemetry-title">Live Benchmark – Local device</h2><small id="telemetrySource">Measured on this browser tab</small></div><span class="state" id="state">Detecting hardware</span></div>
+<div class="head benchmark-heading"><div><h2 id="telemetry-title">Live Benchmark – Local device</h2><small id="telemetrySource">Measured on this browser tab</small></div><div class="actions"><span class="state" id="state">Detecting hardware</span><button class="button" id="exportBenchmark" type="button" title="Export the completed benchmark or simulation" disabled>Export benchmark CSV</button></div></div>
 <progress id="progress" value="0" max="1" aria-label="Benchmark progress"></progress>
 <p class="stage" id="stage" role="status">Detecting local hardware…</p>
 <div class="diagnostics-body" tabindex="0" role="region" aria-label="Benchmark charts and metrics">
@@ -73,14 +73,40 @@
 </section>
 </div>
 <section class="panel results" aria-labelledby="models-title">
-<div><h2 id="models-title">Model memory fit</h2><small id="resultsNote">Memory estimates are available before benchmarking.</small></div>
-<div class="filter"><label>Model<input id="query" type="search" placeholder="Search models"></label><label>Theoretical Est.<select id="filter"><option value="">All estimates</option></select></label><label>Sort by<select id="resultSort"><option value="fit">Memory fit</option><option value="size">Working set · smallest first</option><option value="speed">Decode speed · fastest first</option></select></label></div>
+<div class="head model-heading"><div><h2 id="models-title">Model memory fit</h2><small id="resultsNote">Memory estimates are available before benchmarking.</small></div><a class="button" id="compareModels" href="https://livebench.ai/#/?open=1" target="_blank" rel="noopener noreferrer" title="Compare model performance on Livebench">Compare Models</a></div>
+<div class="filter model-toolbar">
+<label>Model<input id="query" type="search" placeholder="Search models"></label>
+<label>Sort by<select id="resultSort">
+<option value="fit">Theoretical memory fit</option>
+<option value="benchmarkFit">Benchmark fit</option>
+<option value="name">Model name</option>
+<option value="size">Working set</option>
+<option value="weights">Model weights</option>
+<option value="kv">KV cache size</option>
+<option value="total">Total parameter count</option>
+<option value="active">Active parameter count</option>
+<option value="quant">Quantization</option>
+<option value="speed">Decode speed</option>
+</select></label>
+<label>Order<select id="resultOrder"><option value="">Default</option><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
+<div class="actions"><button class="button" id="modelFiltersOpen" type="button" aria-haspopup="dialog" aria-controls="modelFiltersDialog">Filters</button><button class="button" id="exportModelFit" type="button" title="Export the models matching the current filters and sort order">Export model fit CSV</button></div>
+</div>
 <div id="summary" class="summary"></div>
 <div class="table-scroll"><table class="model-table" role="table">
 <thead><tr><th scope="col">Model / quantization</th><th scope="col">Working set</th><th scope="col">Theoretical Est.</th><th scope="col" id="benchmarkEstimateHeading">Computed Est.</th><th scope="col" id="speedHeading">Est. decode speed</th></tr></thead>
 <tbody id="rows" role="rowgroup"><tr><td colspan="5" class="empty">Loading model estimates…</td></tr></tbody>
 </table></div>
 </section>
+<dialog id="modelFiltersDialog" aria-labelledby="modelFiltersTitle">
+<div class="dialog-head"><h2 id="modelFiltersTitle">Model filters</h2><button class="button" type="button" data-close="modelFiltersDialog">Done</button></div>
+<div class="controls">
+<label>Theoretical fit<select id="filter"><option value="">All estimates</option></select></label>
+<label><span id="benchmarkFilterLabel">Computed fit</span><select id="benchmarkFilter"><option value="">All estimates</option></select></label>
+<label>Quantization<select id="quantizationFilter"><option value="">All quantizations</option></select></label>
+<label>Maximum working set (GiB)<input id="workingSetFilter" type="number" min="0" step="any" placeholder="Any size"></label>
+</div>
+<div class="actions filter-footer"><button class="button" id="resetModelFilters" type="button">Clear filters</button><p class="hint" id="filterMatchCount" role="status"></p></div>
+</dialog>
 <section class="panel foot" aria-label="Sources and methodology">
 <details><summary>How the benchmark works</summary>
 <p>CPU tests run in bounded Web Workers. WebGPU tests run equivalent kernels on the browser’s preferred adapter when the browser makes one available. Both test FP32 matrix multiplication (prompt projections), causal scaled dot-product attention with softmax, packed 4-bit matrix-vector multiplication (single-token decode), and large-buffer copies. The packed kernel models nibble unpacking and scaling. It uses a simplified layout. Tests warm up, check for finite, expected results and report median batch throughput. Buffer-copy bandwidth reports bytes read plus bytes written.</p>

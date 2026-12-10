@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from csv_check import capture_csv
 
 profile = tempfile.mkdtemp(prefix='inferbench-browser-')
 chrome_in, write_in = os.pipe()
@@ -97,6 +98,24 @@ try:
         print('PASS: deployed page loads its catalog and renders model rows', flush=True)
         sys.exit(0)
     assert initial['metrics'] == 4
+    assert evaluate("""$('compareModels').href==='https://livebench.ai/#/?open=1' &&
+        $('compareModels').title==='Compare model performance on Livebench' && $('exportBenchmark').disabled""")
+    evaluate("$('modelFiltersOpen').click()")
+    assert evaluate("$('modelFiltersDialog').open")
+    evaluate("""$('quantizationFilter').value=catalog[0][2];
+        $('quantizationFilter').dispatchEvent(new Event('input'));
+        $('modelFiltersDialog').close();
+        $('resultSort').value='active';$('resultSort').dispatchEvent(new Event('input'));
+        $('resultOrder').value='desc';$('resultOrder').dispatchEvent(new Event('input'))""")
+    filename, model_fit = capture_csv(evaluate, 'exportModelFit')
+    assert filename == 'inferbench-model-fit.csv'
+    assert [row['build'] for row in model_fit] == evaluate("[...$('rows').rows].map(row=>row.dataset.build)")
+    active = [float(row['active_parameters_b']) for row in model_fit]
+    assert active == sorted(active, reverse=True)
+    assert all(row['quantization'] == model_fit[0]['quantization'] for row in model_fit)
+    assert all(row['benchmark_fit'] == 'Not Benchmarked' and not row['decode_high_tok_s'] for row in model_fit)
+    evaluate("""$('modelFiltersOpen').click();$('resetModelFilters').click();$('modelFiltersDialog').close();
+        $('resultSort').value='fit';$('resultOrder').value='';$('resultSort').dispatchEvent(new Event('input'))""")
     cases=Path(__file__).with_name('memory-cases.js').read_text()
     print(json.dumps({'memory_tests':evaluate(cases)}), flush=True)
     assert evaluate("document.getElementById('advancedDialog').open") is False
@@ -128,6 +147,11 @@ try:
     assert finished['state'] == 'Complete' and finished['rows'] == evaluate('catalog.length')
     assert evaluate("$('benchmarkEstimateHeading').textContent==='Computed Est.' && Array.from($('rows').rows).every(row=>row.cells[3].textContent!=='Not Benchmarked')")
     assert all(v not in ['Unavailable', '\u2014'] for v in finished['cpu'])
+    filename, benchmark = capture_csv(evaluate, 'exportBenchmark')
+    assert filename == 'inferbench-benchmark.csv'
+    assert {row['source'] for row in benchmark} == {'local'}
+    assert any(row['record'] == 'summary' and row['processor'] == 'CPU workers' and float(row['value']) > 0 for row in benchmark)
+    assert any(row['record'] == 'trace' and float(row['elapsed_seconds']) > 0 for row in benchmark)
     if cpu_only:
         assert evaluate("$('gpuAvailability').textContent.includes('WebGPU unavailable') && !detected.adapter")
         assert all(v == '\u2014' for v in finished['gpu'])

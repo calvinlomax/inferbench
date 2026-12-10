@@ -538,6 +538,13 @@ canvas {
 
 .results { margin-bottom: 1.25rem; }
 .filter { align-items: end; gap: 0.6rem; }
+.benchmark-heading, .model-heading, .model-toolbar { flex-wrap: wrap; }
+.benchmark-heading > .actions, #compareModels { margin-inline-start: auto; }
+#compareModels { text-decoration: none; }
+.model-toolbar label { min-width: 0; }
+.model-toolbar label:first-child { flex: 1 1 12rem; }
+.filter-footer { margin-top: .85rem; }
+.filter-footer p { margin: 0; }
 .summary { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block: 0.85rem; }
 .badge { white-space: nowrap; }
 
