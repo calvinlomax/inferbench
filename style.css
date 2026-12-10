@@ -560,7 +560,6 @@ canvas {
 .summary-filter { border-radius: var(--radius); }
 .summary-filter[aria-pressed="true"] { outline: 1px solid var(--primary); }
 .run-actions, .results .filter, .simulation-options { margin-top: .75rem; }
-.diagnostics { margin-bottom: 1rem; }
 .simulation-options { display: flex; flex-wrap: wrap; gap: .7rem; align-items: end; }
 .simulation-options label { flex: 1 1 13rem; min-width: 0; }
 .simulation-options p { flex-basis: 100%; }

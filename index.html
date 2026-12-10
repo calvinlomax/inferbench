@@ -39,16 +39,6 @@
 <button class="button advanced-trigger" id="advancedOpen" type="button">Advanced</button>
 <div class="actions run-actions"><button class="button primary" id="run" disabled>Run local benchmark</button><button class="button" id="stop" disabled hidden>Stop</button></div>
 </section>
-<section class="panel results" aria-labelledby="models-title">
-<div><h2 id="models-title">Model memory fit</h2><small id="resultsNote">Memory estimates are available before benchmarking.</small></div>
-<div class="filter"><label>Model<input id="query" type="search" placeholder="Search models"></label><label>Theoretical Est.<select id="filter"><option value="">All estimates</option></select></label><label>Sort by<select id="resultSort"><option value="fit">Memory fit</option><option value="size">Working set · smallest first</option><option value="speed">Decode speed · fastest first</option></select></label></div>
-<div id="summary" class="summary"></div>
-<div class="table-scroll"><table class="model-table" role="table">
-<thead><tr><th scope="col">Model / quantization</th><th scope="col">Working set</th><th scope="col">Theoretical Est.</th><th scope="col" id="benchmarkEstimateHeading">Computed Est.</th><th scope="col" id="speedHeading">Est. decode speed</th></tr></thead>
-<tbody id="rows" role="rowgroup"><tr><td colspan="5" class="empty">Loading model estimates…</td></tr></tbody>
-</table></div>
-</section>
-</div>
 <section class="panel diagnostics" aria-labelledby="telemetry-title">
 <div class="head"><div><h2 id="telemetry-title">Live Benchmark – Local device</h2><small id="telemetrySource">Measured on this browser tab</small></div><span class="state" id="state">Detecting hardware</span></div>
 <progress id="progress" value="0" max="1" aria-label="Benchmark progress"></progress>
@@ -75,6 +65,16 @@
 <details><summary>Chart data by context</summary><div id="simulationData"></div></details>
 <details id="simulationConditions" hidden><summary>Sampled conditions</summary><p class="hint">Median and central 90% interval for each modeled condition.</p><dl id="simulationConditionValues" class="hardware"></dl></details>
 </div>
+</section>
+</div>
+<section class="panel results" aria-labelledby="models-title">
+<div><h2 id="models-title">Model memory fit</h2><small id="resultsNote">Memory estimates are available before benchmarking.</small></div>
+<div class="filter"><label>Model<input id="query" type="search" placeholder="Search models"></label><label>Theoretical Est.<select id="filter"><option value="">All estimates</option></select></label><label>Sort by<select id="resultSort"><option value="fit">Memory fit</option><option value="size">Working set · smallest first</option><option value="speed">Decode speed · fastest first</option></select></label></div>
+<div id="summary" class="summary"></div>
+<div class="table-scroll"><table class="model-table" role="table">
+<thead><tr><th scope="col">Model / quantization</th><th scope="col">Working set</th><th scope="col">Theoretical Est.</th><th scope="col" id="benchmarkEstimateHeading">Computed Est.</th><th scope="col" id="speedHeading">Est. decode speed</th></tr></thead>
+<tbody id="rows" role="rowgroup"><tr><td colspan="5" class="empty">Loading model estimates…</td></tr></tbody>
+</table></div>
 </section>
 <section class="panel foot" aria-label="Sources and methodology">
 <details><summary>How the benchmark works</summary>

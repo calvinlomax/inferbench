@@ -106,7 +106,13 @@ try:
         send('Emulation.setDeviceMetricsOverride', {'width':width, 'height':height, 'deviceScaleFactor':1, 'mobile':False})
 
     viewport(1363,936)
-    assert evaluate("$('models-title').getBoundingClientRect().top<360 && $('localDiagnostics').hidden")
+    assert evaluate("""(() => {
+        const hardware=$('machine-title').closest('section').getBoundingClientRect();
+        const benchmark=$('telemetry-title').closest('section').getBoundingClientRect();
+        const results=$('models-title').closest('section').getBoundingClientRect();
+        return Math.abs(hardware.top-benchmark.top)<1 && benchmark.left>=hardware.right &&
+            results.top>=Math.max(hardware.bottom,benchmark.bottom) && $('localDiagnostics').hidden;
+    })()""")
     auto_fields = evaluate('hardwareFields.map(id=>$(id).value)')
     evaluate("$('hardwareOpen').focus(); $('hardwareOpen').click()")
     assert evaluate("$('hardwareDialog').open && document.activeElement===$('hardwareSearch')")
@@ -156,6 +162,10 @@ try:
     assert evaluate("simulationResult?.samples===512 && simulationResult?.predictions.size===catalog.length")
     evaluate("window.Worker=window.nativeWorkerForTest")
     viewport(390,844)
+    assert evaluate("""(() => {
+        const panels=['machine-title','telemetry-title','models-title'].map(id=>$(id).closest('section').getBoundingClientRect());
+        return panels[0].bottom<=panels[1].top && panels[1].bottom<=panels[2].top;
+    })()""")
     assert evaluate("document.documentElement.scrollWidth<=390 && $('rows').closest('.table-scroll').scrollWidth<=$('rows').closest('.table-scroll').clientWidth")
     evaluate("""$('query').value=catalog.reduce((a,b)=>a[0].length>b[0].length?a:b)[1];
         $('query').dispatchEvent(new Event('input')); $('rows').querySelector('button').focus()""")
